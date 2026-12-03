@@ -3,6 +3,7 @@ import { api, type Me } from './lib/api';
 import { BRAND } from './lib/brand';
 import { Dashboard } from './pages/Dashboard';
 import { LivePage } from './pages/Live';
+import { Invite } from './pages/Invite';
 import { Login } from './pages/Login';
 import { PublicEntry } from './pages/Public';
 import { Settings } from './pages/Settings';
@@ -32,7 +33,7 @@ const HOME_TITLE = BRAND;
 const HOME_DESCRIPTION = `${BRAND}: visitors, sources and revenue for your websites.`;
 /** The owner's sign-in page. Nothing links to it: the owner types it in. */
 export const ADMIN_LOGIN = '/admin-login';
-const APP_PAGE = /^\/(admin-login|status\/[\w-]+\/?|site\/[\w-]+(\/settings|\/live|\/ask|\/events|\/retention|\/ai|\/performance|\/errors|\/uptime)?\/?)$/;
+const APP_PAGE = /^\/(admin-login|invite|status\/[\w-]+\/?|site\/[\w-]+(\/settings|\/live|\/ask|\/events|\/retention|\/ai|\/performance|\/errors|\/uptime)?\/?)$/;
 const SECTION_PAGE = /^\/site\/([\w-]+)\/(ask|events|retention|ai|performance|errors|uptime)\/?$/;
 const STATUS_PAGE = /^\/status\/([\w-]+)\/?$/;
 const LIVE_PAGE = /^\/site\/([\w-]+)\/live\/?$/;
@@ -108,12 +109,15 @@ export function App() {
   if (!me) return null;
 
   if (path !== '/' && !APP_PAGE.test(path)) return <NotFound />;
+  // A viewer opening settings gets only their own password section (see Settings).
 
   let page;
   const status = STATUS_PAGE.exec(path);
   if (status) {
     // The public status page looks the same signed in or out.
     page = <StatusPage siteId={status[1]} />;
+  } else if (path === '/invite') {
+    page = <Invite onJoined={onLogin} />;
   } else if (!me.loggedIn) {
     // Logged out: the public, read-only view of the owner's public sites. The sign-in form exists only at
     // ADMIN_LOGIN; settings and private sites look like any missing page, so nothing hints at it.

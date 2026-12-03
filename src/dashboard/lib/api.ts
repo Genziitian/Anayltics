@@ -130,7 +130,11 @@ export interface Me {
     email: string | null;
     name: string | null;
     avatar: string | null;
+    /** owner: the ADMIN_EMAIL account; admin: every site and setting; viewer: read-only dashboards. */
+    role: 'owner' | 'admin' | 'viewer';
     admin: boolean;
+    /** The sites a viewer may open; null = every site. */
+    site_ids: string[] | null;
     paid: boolean;
     plan_status: string;
     plan_until: number | null;

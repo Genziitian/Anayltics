@@ -1,7 +1,8 @@
 import { Hono, type Context, type Next } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
-import { clearSession, endAllSessions, handleLogin, me, publicOrigin, requireAuth, signInActivity } from './auth';
+import { clearSession, endAllSessions, handleLogin, me, publicOrigin, requireAdmin, requireAuth, requireOwner, signInActivity, startSession } from './auth';
+import { acceptInvite, canSeeSite, changePassword, forgetSiteForUsers, inviteInfo, inviteUser, listUsers, reinvite, removeUser, roleOf, siteScope, TeamError, updateUser, userById } from './team';
 import { handleEvent } from './collect';
 import { crawlStats, handleCrawlApi } from './crawls';
 import { handleDodoWebhook } from './dodo';
@@ -122,6 +123,88 @@ app.use('/api/auth/activity', requireAuth);
 app.use('/api/auth/network', requireAuth);
 app.use('/api/keys', requireAuth);
 app.use('/api/keys/*', requireAuth);
+app.use('/api/team', requireAuth);
+app.use('/api/team/*', requireAuth);
+app.use('/api/auth/password', requireAuth);
+// Sign-in security and the team are the owner's; API keys read every site, so viewers can't make them.
+app.use('/api/auth/logout-all', requireOwner);
+app.use('/api/auth/activity', requireOwner);
+app.use('/api/auth/network', requireOwner);
+app.use('/api/team', requireOwner);
+app.use('/api/team/*', requireOwner);
+app.use('/api/keys', requireAdmin);
+app.use('/api/keys/*', requireAdmin);
+
+// ---------- team (Phase H)
+
+const teamError = (c: Context, e: unknown) => {
+  if (e instanceof TeamError) return c.json({ error: e.message }, e.status);
+  throw e;
+};
+app.get('/api/team', async (c) => c.json(await listUsers(db)));
+app.post('/api/team', async (c) => {
+  try {
+    return c.json(await inviteUser(db, await c.req.json().catch(() => ({})), publicOrigin(c), config.adminEmail));
+  } catch (e) {
+    return teamError(c, e);
+  }
+});
+app.patch('/api/team/:uid', async (c) => {
+  try {
+    return c.json(await updateUser(db, c.req.param('uid'), await c.req.json().catch(() => ({}))));
+  } catch (e) {
+    return teamError(c, e);
+  }
+});
+app.delete('/api/team/:uid', async (c) => {
+  try {
+    await removeUser(db, c.req.param('uid'));
+    return c.json({ ok: true });
+  } catch (e) {
+    return teamError(c, e);
+  }
+});
+app.post('/api/team/:uid/invite', async (c) => {
+  try {
+    return c.json(await reinvite(db, c.req.param('uid'), publicOrigin(c), config.adminEmail));
+  } catch (e) {
+    return teamError(c, e);
+  }
+});
+
+// Accepting an invite (no sign-in yet). The token travels in the body, never in an address that might be logged.
+app.post('/api/invite/info', async (c) => {
+  try {
+    return c.json(await inviteInfo(db, (await c.req.json().catch(() => ({}))).token));
+  } catch (e) {
+    return teamError(c, e);
+  }
+});
+app.post('/api/invite/accept', async (c) => {
+  if (c.req.header('origin') !== publicOrigin(c)) return c.json({ error: 'Open the invite link in the dashboard itself.' }, 403);
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const user = await acceptInvite(db, b.token, b);
+    await startSession(c, { kind: 'user', user });
+    return c.json({ ok: true });
+  } catch (e) {
+    return teamError(c, e);
+  }
+});
+
+/** A team member changes their own password; their other devices are signed out. */
+app.post('/api/auth/password', async (c) => {
+  const p = c.get('principal');
+  if (p.kind !== 'user') return c.json({ error: 'The owner’s password is ADMIN_PASSWORD in the server settings.' }, 400);
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const u = await changePassword(db, (await userById(db, p.user.id))!, b.current, b.next);
+    await startSession(c, { kind: 'user', user: u });
+    return c.json({ ok: true });
+  } catch (e) {
+    return teamError(c, e);
+  }
+});
 
 /** Sign out every browser, including this one. */
 app.post('/api/auth/logout-all', async (c) => {
@@ -151,12 +234,37 @@ app.get('/api/auth/activity', async (c) => c.json(await signInActivity(c)));
 
 const loadSite = async (c: Context<AppEnv>, next: Next) => {
   const site = await db.prepare('SELECT * FROM sites WHERE id = ?').bind(c.req.param('id')).first<Site>();
-  if (!site) return c.json({ error: 'site not found' }, 404);
+  // A viewer's other sites look like missing ones.
+  if (!site || !canSeeSite(c.get('principal'), site.id)) return c.json({ error: 'site not found' }, 404);
   c.set('site', site);
   await next();
 };
 app.use('/api/sites/:id', loadSite);
 app.use('/api/sites/:id/*', loadSite);
+
+/**
+ * Viewers read dashboards (and may ask Ask AI); they change nothing. Payment connections, alert channels,
+ * imports and report subscriptions hold settings and addresses, so those stay hidden from them too.
+ */
+const VIEWER_HIDDEN = /^\/api\/sites\/[^/]+\/(providers|alerts|imports|reports)(\/|$)/;
+const viewerGuard = async (c: Context<AppEnv>, next: Next) => {
+  if (roleOf(c.get('principal')) === 'viewer') {
+    const m = c.req.method;
+    const ok = (m === 'GET' && !VIEWER_HIDDEN.test(c.req.path)) || (m === 'POST' && /^\/api\/sites\/[^/]+\/ask$/.test(c.req.path));
+    if (!ok) return c.json({ error: 'Your role can view stats but not change settings.' }, 403);
+  }
+  await next();
+};
+app.use('/api/sites/:id', viewerGuard);
+app.use('/api/sites/:id/*', viewerGuard);
+/** What a site's settings show to this person: viewers don't get its keys. */
+const siteView = (c: Context<AppEnv>, s: Site) => {
+  const out: Record<string, unknown> = publicSite(s);
+  if (roleOf(c.get('principal')) === 'viewer') {
+    for (const k of ['api_key', 'razorpay_webhook_secret', 'razorpay_key_id', 'razorpay_key_secret', 'dodo_webhook_secret', 'dodo_product_ids']) delete out[k];
+  }
+  return out;
+};
 
 function cleanDomain(input: string): string {
   return input
@@ -205,9 +313,10 @@ app.get('/api/sites', async (c) => {
   ]);
   const by = new Map((stats.results as any[]).map((r) => [r.site_id, r]));
   const onlineBy = new Map((live.results as any[]).map((r) => [r.site_id, r.online as number]));
+  const scope = siteScope(c.get('principal'));
   return c.json(
-    (sites.results as unknown as Site[]).map((s) => ({
-      ...publicSite(s),
+    (sites.results as unknown as Site[]).filter((s) => !scope || scope.has(s.id)).map((s) => ({
+      ...siteView(c, s),
       visitors24h: by.get(s.id)?.visitors ?? 0,
       online: onlineBy.get(s.id) ?? 0,
     })),
@@ -217,10 +326,11 @@ app.get('/api/sites', async (c) => {
 // Every site's totals and sparkline for the all-websites view.
 app.get('/api/sites-overview', async (c) => {
   const rows = await db.prepare('SELECT id FROM sites').all<{ id: string }>();
-  return c.json(await sparklines(db, rows.results.map((r) => r.id), c.req.query('period') ?? '30d'));
+  const scope = siteScope(c.get('principal'));
+  return c.json(await sparklines(db, rows.results.map((r) => r.id).filter((id) => !scope || scope.has(id)), c.req.query('period') ?? '30d'));
 });
 
-app.post('/api/sites', async (c) => {
+app.post('/api/sites', requireAdmin, async (c) => {
   const b = await c.req.json<Partial<Site>>().catch(() => ({}) as Partial<Site>);
   const domain = cleanDomain(b.domain ?? '');
   if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return c.json({ error: 'Enter a domain like example.com' }, 400);
@@ -252,7 +362,7 @@ app.post('/api/sites', async (c) => {
   return c.json(publicSite(site));
 });
 
-app.get('/api/sites/:id', (c) => c.json(publicSite(c.get('site'))));
+app.get('/api/sites/:id', (c) => c.json(siteView(c, c.get('site'))));
 
 app.patch('/api/sites/:id', async (c) => {
   const site = c.get('site');
@@ -331,6 +441,7 @@ app.delete('/api/sites/:id', async (c) => {
       )
       .concat(db.prepare('DELETE FROM sites WHERE id = ?').bind(id)),
   );
+  await forgetSiteForUsers(db, id);
   siteChanged(id);
   return c.json({ ok: true });
 });

@@ -2,7 +2,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Context, Next } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { db } from './db';
-import { config, type AppEnv } from './env';
+import { config, type AppEnv, type Principal } from './env';
+import { passwordTag, roleOf, siteScope, userByEmail, userById, verifyPassword, type UserRow } from './team';
 import { randomId, signToken, verifyToken } from './lib/crypto';
 import { clientIp, geoOf } from './lib/net';
 
@@ -60,22 +61,78 @@ export async function endAllSessions() {
     .run();
 }
 
-export async function isLoggedIn(c: Context): Promise<boolean> {
-  if (!config.sessionSecret) return false;
+/**
+ * Who this browser is signed in as, if anyone. Session cookies hold
+ * "admin:<epoch>:<credentials tag>.<expires>" for the owner, or "user:<id>:<epoch>:<password tag>.<expires>" for a
+ * team member. A new epoch ("sign out everywhere"), new owner credentials or a member's new password (or their
+ * removal) ends the session.
+ */
+export async function principalOf(c: Context): Promise<Principal | null> {
+  if (!config.sessionSecret) return null;
   const value = await verifyToken(config.sessionSecret, getCookie(c, cookieName(c, SESSION_COOKIE)));
-  if (!value) return false;
-  // "admin:<epoch>:<credentials tag>.<expires>"
+  if (!value) return null;
   const dot = value.lastIndexOf('.');
-  if (Number(value.slice(dot + 1)) <= Date.now()) return false;
-  const [kind, epoch, tag] = value.slice(0, dot).split(':');
-  return kind === 'admin' && tag === credentialsTag() && epoch === (await sessionEpoch());
+  if (Number(value.slice(dot + 1)) <= Date.now()) return null;
+  const parts = value.slice(0, dot).split(':');
+  if (parts[0] === 'admin') {
+    const [, epoch, tag] = parts;
+    return tag === credentialsTag() && epoch === (await sessionEpoch()) ? { kind: 'owner' } : null;
+  }
+  if (parts[0] === 'user') {
+    const [, id, epoch, tag] = parts;
+    if (epoch !== (await sessionEpoch())) return null;
+    const u = await userById(db, id);
+    return u && u.password_hash && passwordTag(u) === tag ? { kind: 'user', user: u } : null;
+  }
+  return null;
+}
+
+export async function isLoggedIn(c: Context): Promise<boolean> {
+  return !!(await principalOf(c));
 }
 
 export const requireAuth = async (c: Context<AppEnv>, next: Next) => {
-  if (!(await isLoggedIn(c))) return c.json({ error: 'unauthorized' }, 401);
+  const p = await principalOf(c);
+  if (!p) return c.json({ error: 'unauthorized' }, 401);
+  c.set('principal', p);
   rememberOwnerDevice(c);
   await next();
 };
+
+/** Only the owner (team, sign-in security, signing everyone out). */
+export const requireOwner = async (c: Context<AppEnv>, next: Next) => {
+  if (c.get('principal')?.kind !== 'owner') return c.json({ error: 'Only the owner can do this.' }, 403);
+  await next();
+};
+
+/** Owner or admin: anything that changes websites or their settings. */
+export const requireAdmin = async (c: Context<AppEnv>, next: Next) => {
+  const p = c.get('principal');
+  if (!p || roleOf(p) === 'viewer') return c.json({ error: 'Your role can view stats but not change settings.' }, 403);
+  await next();
+};
+
+/** Start a session for the owner or a team member on this browser. */
+export async function startSession(c: Context, who: { kind: 'owner' } | { kind: 'user'; user: UserRow }) {
+  const now = Date.now();
+  const expires = now + SESSION_DAYS * 86_400_000;
+  const value = who.kind === 'owner' ? `admin:${await sessionEpoch()}:${credentialsTag()}` : `user:${who.user.id}:${await sessionEpoch()}:${passwordTag(who.user)}`;
+  setCookie(c, cookieName(c, SESSION_COOKIE), await signToken(config.sessionSecret, `${value}.${expires}`), {
+    httpOnly: true,
+    secure: isHttps(c),
+    sameSite: 'Strict',
+    path: '/',
+    maxAge: SESSION_DAYS * 86_400,
+  });
+  setCookie(c, cookieName(c, DEVICE_COOKIE), await signToken(config.sessionSecret, `device.${randomId(12)}`), {
+    httpOnly: true,
+    secure: isHttps(c),
+    sameSite: 'Strict',
+    path: '/',
+    maxAge: 365 * 86_400,
+  });
+  rememberOwnerDevice(c);
+}
 
 export function clearSession(c: Context) {
   deleteCookie(c, cookieName(c, SESSION_COOKIE), { path: '/', secure: isHttps(c) });
@@ -162,10 +219,15 @@ export async function handleLogin(c: Context<AppEnv>) {
   const body = await c.req.json<{ email?: unknown; password?: unknown }>().catch(() => ({}) as { email?: unknown; password?: unknown });
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 320) : '';
   const password = typeof body.password === 'string' ? body.password.slice(0, 1000) : '';
-  // Both are always compared, so the answer never reveals which one was wrong.
-  const emailOk = same(email, config.adminEmail);
-  const passwordOk = same(password, config.adminPassword);
-  if (!emailOk || !passwordOk) {
+  // Both are always compared, so the answer never reveals which one was wrong. A team member's password is checked
+  // against its scrypt hash (an unknown email is checked against a dummy one, which takes as long).
+  const ownerOk = same(email, config.adminEmail) && same(password, config.adminPassword);
+  let member: UserRow | null = null;
+  if (!ownerOk && email !== config.adminEmail) {
+    const u = await userByEmail(db, email);
+    if ((await verifyPassword(password, u?.password_hash)) && u) member = u;
+  }
+  if (!ownerOk && !member) {
     if (failures >= MAX_FAILURES) return answer({ error: `Wrong email or password. Sign-in from your network is locked for ${await lockOut()}.` }, 429);
     const left = MAX_FAILURES - failures;
     return answer({ error: `Wrong email or password. ${left} ${left === 1 ? 'try' : 'tries'} left before sign-in locks for 15 minutes.` }, 401);
@@ -174,23 +236,9 @@ export async function handleLogin(c: Context<AppEnv>) {
   await db.batch([
     db.prepare('UPDATE login_attempts SET ok = TRUE WHERE id = ?').bind(attemptId),
     db.prepare('DELETE FROM login_blocks WHERE ip = ?').bind(ip),
+    ...(member ? [db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now, member.id)] : []),
   ]);
-  const expires = now + SESSION_DAYS * 86_400_000;
-  setCookie(c, cookieName(c, SESSION_COOKIE), await signToken(config.sessionSecret, `admin:${await sessionEpoch()}:${credentialsTag()}.${expires}`), {
-    httpOnly: true,
-    secure: isHttps(c),
-    sameSite: 'Strict',
-    path: '/',
-    maxAge: SESSION_DAYS * 86_400,
-  });
-  setCookie(c, cookieName(c, DEVICE_COOKIE), await signToken(config.sessionSecret, `device.${randomId(12)}`), {
-    httpOnly: true,
-    secure: isHttps(c),
-    sameSite: 'Strict',
-    path: '/',
-    maxAge: 365 * 86_400,
-  });
-  rememberOwnerDevice(c);
+  await startSession(c, member ? { kind: 'user', user: member } : { kind: 'owner' });
   return answer({ ok: true }, 200);
 }
 
@@ -264,15 +312,28 @@ export async function signInActivity(c: Context) {
   };
 }
 
-/** What the dashboard knows about who is signed in. One owner; the shape matches Open Analytics' dashboard. */
+/** What the dashboard knows about who is signed in (the shape matches Open Analytics' dashboard, plus role). */
 export async function me(c: Context) {
-  const loggedIn = await isLoggedIn(c);
-  if (loggedIn) rememberOwnerDevice(c);
+  const p = await principalOf(c);
+  if (p) rememberOwnerDevice(c);
+  const scope = p ? siteScope(p) : null;
   return {
-    loggedIn,
+    loggedIn: !!p,
     hosted: false,
-    user: loggedIn
-      ? { id: 'admin', email: config.adminEmail, name: null, avatar: null, admin: true, paid: true, plan_status: 'active', plan_until: null, plan: null }
-      : null,
+    user: !p
+      ? null
+      : {
+          id: p.kind === 'owner' ? 'admin' : p.user.id,
+          email: p.kind === 'owner' ? config.adminEmail : p.user.email,
+          name: p.kind === 'owner' ? null : p.user.name,
+          avatar: null,
+          role: roleOf(p),
+          admin: roleOf(p) !== 'viewer',
+          site_ids: scope ? [...scope] : null,
+          paid: true,
+          plan_status: 'active',
+          plan_until: null,
+          plan: null,
+        },
   };
 }

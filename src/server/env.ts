@@ -65,7 +65,13 @@ export interface Site {
   created_at: number;
 }
 
-export type AppEnv = { Variables: { site: Site } };
+export type Role = 'owner' | 'admin' | 'viewer';
+/** Who is signed in: the owner (ADMIN_EMAIL), or a team member from the users table. */
+export type Principal =
+  | { kind: 'owner' }
+  | { kind: 'user'; user: { id: string; email: string; name: string | null; role: 'admin' | 'viewer'; site_ids: string | null; password_hash: string | null } };
+
+export type AppEnv = { Variables: { site: Site; principal: Principal } };
 
 const siteCache = new Map<string, { site: Site | null; at: number }>();
 

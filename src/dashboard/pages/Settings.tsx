@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { navigate } from '../App';
+import { navigate, useMe } from '../App';
+import { AccountPanel, TeamPanel } from '../components/TeamPanel';
 import { AlertsPanel } from '../components/AlertsPanel';
 import { ApiPanel } from '../components/ApiPanel';
 import { ProvidersPanel } from '../components/ProvidersPanel';
@@ -68,7 +69,7 @@ function Step({ n, title, children }: { n: number; title: ReactNode; children?: 
   );
 }
 
-type Tab = 'general' | 'install' | 'goals' | 'crawlers' | 'payments' | 'links' | 'alerts' | 'api' | 'sharing' | 'privacy' | 'import' | 'export' | 'security' | 'delete';
+type Tab = 'general' | 'install' | 'goals' | 'crawlers' | 'payments' | 'links' | 'alerts' | 'api' | 'sharing' | 'privacy' | 'import' | 'export' | 'team' | 'account' | 'security' | 'delete';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'install', label: 'Install' },
@@ -82,6 +83,8 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'privacy', label: 'Privacy' },
   { id: 'import', label: 'Import history' },
   { id: 'export', label: 'Export data' },
+  { id: 'team', label: 'Team' },
+  { id: 'account', label: 'Your password' },
   { id: 'security', label: 'Sign-in security' },
   { id: 'delete', label: 'Delete website' },
 ];
@@ -91,13 +94,22 @@ const isTab = (t: string): t is Tab => TABS.some((x) => x.id === t);
  * A site's settings, in a panel that slides over its dashboard. One section at a time, picked from the list
  * on the left (along the top on phones). The section is kept in the URL's #hash so a reload stays on it.
  */
+/** Which sections each role sees: viewers only their password; the team and sign-in security are the owner's. */
+function tabsFor(role: 'owner' | 'admin' | 'viewer' | undefined) {
+  if (role === 'viewer') return TABS.filter((t) => t.id === 'account');
+  if (role === 'admin') return TABS.filter((t) => t.id !== 'team' && t.id !== 'security');
+  return TABS.filter((t) => t.id !== 'account');
+}
+
 export function Settings({ siteId }: { siteId: string }) {
+  const { me } = useMe();
+  const tabs = tabsFor(me.user?.role);
   const [site, setSite] = useState<Site | null>(null);
   const [form, setForm] = useState<Partial<Site>>({});
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const [tab, setTabState] = useState<Tab>(() => {
     const h = window.location.hash.slice(1);
-    return isTab(h) ? h : 'general';
+    return isTab(h) && tabs.some((t) => t.id === h) ? h : tabs[0].id;
   });
   const origin = window.location.origin;
 
@@ -158,14 +170,14 @@ export function Settings({ siteId }: { siteId: string }) {
 
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         <nav className="flex shrink-0 gap-0.5 overflow-x-auto border-b border-stone-200 bg-surface px-3 py-2 sm:w-52 sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:py-4" aria-label="Settings sections">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
               aria-current={tab === t.id ? 'page' : undefined}
               className={`flex shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
                 tab === t.id ? 'bg-stone-100 font-medium text-ink' : t.id === 'delete' ? 'text-red-600 hover:bg-red-50' : 'text-stone-500 hover:bg-stone-50 hover:text-ink'
-              } ${t.id === 'security' ? 'sm:mt-4' : ''}`}
+              } ${t.id === tabs.find((x) => x.id === 'team' || x.id === 'account' || x.id === 'security')?.id ? 'sm:mt-4' : ''}`}
             >
               {t.label}
               {t.id === 'payments' && paymentsConnected && <span className="h-1.5 w-1.5 rounded-full bg-live" title="Connected" />}
@@ -291,6 +303,10 @@ window.gitracker('identify', { email: user.email, phone: user.phone, name: user.
               <ImportPanel site={site} toast={(text, error) => setToast({ text, error })} />
             ) : tab === 'export' ? (
               <ExportData site={site} />
+            ) : tab === 'team' ? (
+              <TeamPanel toast={(text, error) => setToast({ text, error })} />
+            ) : tab === 'account' ? (
+              <AccountPanel email={me.user?.email ?? ''} toast={(text, error) => setToast({ text, error })} />
             ) : tab === 'security' ? (
               <SecurityPanel />
             ) : (

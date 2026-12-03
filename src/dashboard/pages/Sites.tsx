@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Area, Bar, ComposedChart, ResponsiveContainer, Tooltip, YAxis } from 'recharts';
 import { currencyDecimals } from '../../shared/currency';
-import { navigate } from '../App';
+import { navigate, useMe } from '../App';
 import { AddSiteDialog } from '../components/AddSiteDialog';
 import { Favicon, GearIcon, LogOutIcon, PlusIcon, RefreshIcon } from '../components/Icons';
 import { Logo } from '../components/Logo';
@@ -32,6 +32,7 @@ const moneyText = (list: Money[]) => list.map((r) => fmtMoney(r.amount, r.curren
  * that site's read-only dashboard, with no adding, settings or signing out.
  */
 export function Sites({ readOnly = false }: { readOnly?: boolean }) {
+  const viewer = useMe().me.user?.role === 'viewer';
   const [adding, setAdding] = useState(false);
   const [periodValue, setPeriod] = usePref('gi_sites_period', '24h');
   const [reloadKey, setReloadKey] = useState(0);
@@ -81,9 +82,11 @@ export function Sites({ readOnly = false }: { readOnly?: boolean }) {
               <button className="icon-btn" onClick={logout} aria-label="Sign out" title="Sign out">
                 <LogOutIcon />
               </button>
-              <button className="btn-dark ml-2" onClick={() => setAdding(true)}>
-                <PlusIcon size={16} /> Add website
-              </button>
+              {!viewer && (
+                <button className="btn-dark ml-2" onClick={() => setAdding(true)}>
+                  <PlusIcon size={16} /> Add website
+                </button>
+              )}
             </>
           )}
         </div>
@@ -95,8 +98,8 @@ export function Sites({ readOnly = false }: { readOnly?: boolean }) {
 
       {sites && !sites.length ? (
         <div className="card flex flex-col items-center px-6 py-16 text-center">
-          <p className="font-medium">{readOnly ? 'Nothing is shared here yet.' : 'Add a website to start counting visits.'}</p>
-          {!readOnly && (
+          <p className="font-medium">{readOnly || viewer ? 'Nothing is shared here yet.' : 'Add a website to start counting visits.'}</p>
+          {!readOnly && !viewer && (
             <>
               <p className="mt-1 text-sm text-stone-500">You'll get a one-line script to put on it.</p>
               <button className="btn-dark mt-5" onClick={() => setAdding(true)}>
@@ -259,6 +262,7 @@ function OverviewChart({ series, period, currency }: { series?: Point[]; period:
 }
 
 function SiteCard({ site, spark, period, readOnly }: { site: Site; spark?: SiteSpark; period: Period; readOnly: boolean }) {
+  const viewer = useMe().me.user?.role === 'viewer';
   const quiet = !!spark && spark.visitors === 0 && spark.revenue === 0;
   return (
     <div className="card group relative flex flex-col overflow-hidden transition-colors hover:border-stone-300">
@@ -277,7 +281,7 @@ function SiteCard({ site, spark, period, readOnly }: { site: Site; spark?: SiteS
             {spark.online} now
           </span>
         )}
-        {!readOnly && (
+        {!readOnly && !viewer && (
           <button
             onClick={() => navigate(`/site/${site.id}/settings`)}
             className="icon-btn relative z-10 -mr-1.5 -mt-1 h-8 w-8 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"

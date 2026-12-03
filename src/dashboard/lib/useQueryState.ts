@@ -36,7 +36,7 @@ function writeUrl(q: Query) {
   if (q.to) p.set('to', q.to);
   if (q.granularity) p.set('granularity', q.granularity);
   if (Object.keys(q.filters).length) p.set('filters', JSON.stringify(q.filters));
-  window.history.replaceState(window.history.state, '', `${window.location.pathname}?${p}`);
+  window.history.replaceState(window.history.state, '', `${window.location.pathname}?${p}${window.location.hash}`);
 }
 
 export function useQueryState(siteId: string) {

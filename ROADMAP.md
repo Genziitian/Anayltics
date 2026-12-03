@@ -36,7 +36,7 @@ Alerts and weekly/monthly reports, REST API and CSV export, mobile SDKs, and a c
 | Cookieless mode (daily-rotating hashed id, salts deleted) | ✅ default | ✅ per-site option (the cookie stays the default for multi-day revenue attribution) | none |
 | Payment emails hashed and masked | ✅ | ✅ per-site option | none |
 | Import history from another tool | Plausible export | ✅ Plausible export and GA4 exploration CSVs | none |
-| Teams, seats, roles | ✅ | one admin | Phase H |
+| Teams, seats, roles | ✅ | ✅ owner, admins and viewers (per-site), invited by email | none |
 | Plans, trial, usage limits, billing, marketing site, docs | ✅ (a paid SaaS) | ❌ (self-hosted) | Phase H, only if you sell GI Tracker |
 
 ## Plan
@@ -159,6 +159,10 @@ of Free-form explorations, not by signing in to Google.
 - Plans with event quotas, a 14-day trial, a usage meter, and pausing collection over quota. Billing through
   Razorpay Subscriptions (and Dodo for international), with GST invoices.
 - Marketing site, docs, comparison pages, changelog, legal pages, status page for GI Tracker itself.
+
+Shipped (decided 2026-12-03: teams only, for your own sites): the owner invites admins and viewers from Settings →
+Team, viewers limited to chosen websites. Not built, on purpose: public sign-up, plans, trial, quotas and billing.
+They're only needed to sell GI Tracker, and need prices and a Razorpay test account first.
 
 ## Infrastructure notes
 - **Background jobs:** uptime checks, alert evaluation, email reports and retention cleanup run inside the app.

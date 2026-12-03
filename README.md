@@ -157,6 +157,18 @@ purpose; logged out, `/` shows only the sites you've made public. This is adapte
 - **Signing out:** "Sign out everywhere" ends every session. Changing the email or password in `.env` (and restarting)
   does the same.
 
+### Team
+
+The owner (`ADMIN_EMAIL`) can invite other people from **Settings → Team**:
+
+- **Admin:** every website and setting, except the team and sign-in security.
+- **Viewer:** read-only dashboards of the websites you choose (or all of them), plus Ask AI. Viewers can't see
+  settings, keys, payment connections, alert channels or imports. Other websites look as if they don't exist.
+
+Each person gets an invite link (emailed if Resend is set up, and shown to copy) that works once, for 7 days. They
+choose a password of at least 10 characters, stored as an scrypt hash, and sign in at `/admin-login` with the same
+lockout rules. Changing their password, being removed or "Sign out everywhere" ends their sessions.
+
 Browsers you use the dashboard from are remembered for 30 days (as a hash of IP + browser), and their visits to your
 tracked sites aren't counted, so your own testing doesn't skew the numbers. Set `EXCLUDE_OWNER_VISITS=false` to count
 them.
@@ -254,8 +266,20 @@ Server-side API (Bearer = the site's API key from Settings):
 GI Tracker sets two first-party cookies (`gi_vid` for one year, `gi_sid` for a 30-minute session). It doesn't use
 fingerprinting and stores no IP addresses: IPs are used only for the location lookup and the login lockout. Personal
 fields in page URLs (`email`, `phone`, `token`…) are removed in the browser before anything is sent. Email and phone
-are stored only when you `identify()` a visitor or a payment includes them. Data stays on your own server. Under
-India's DPDP Act, mention analytics and payment attribution in your privacy policy.
+are stored only when you `identify()` a visitor or a payment includes them. Data stays on your own server.
+
+Per website, under **Settings → Privacy**:
+
+- **Cookieless mode:** nothing is stored in the browser (add `data-cookieless` to the script tag). A visitor is a hash
+  of a daily salt, the site, IP and browser, and each salt is deleted 35 minutes after its day ends. The trade-off: a
+  payment made on a later day is credited only through the checkout itself, `identify`, email or phone.
+- **Mask buyer emails and phones:** stored as `p***@g***.com ·<keyed hash>`, so payments still match.
+- **Keep visits for** 3 months to 5 years. Payments are always kept.
+
+Under India's DPDP Act, mention analytics and payment attribution in your privacy policy:
+[docs/privacy-policy.md](docs/privacy-policy.md) is a template for that section, and [docs/dpa.md](docs/dpa.md) a
+data processing agreement template. History from Plausible or Google Analytics 4 can be imported under
+**Settings → Import history**.
 
 ## Project layout
 

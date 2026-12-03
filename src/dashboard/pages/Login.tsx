@@ -41,7 +41,7 @@ export function Login({ onLogin }: { onLogin: () => void }) {
             <Mark size={36} />
           </span>
           <h1 className="mt-5 text-2xl font-semibold tracking-tight">Sign in</h1>
-          <p className="mt-1 text-sm text-stone-500">{BRAND} is open to its owner only.</p>
+          <p className="mt-1 text-sm text-stone-500">{BRAND} is open to its owner and their team.</p>
 
           <label className="label mt-7" htmlFor="email">
             Email

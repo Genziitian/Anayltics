@@ -676,6 +676,68 @@ assert(imports.length === 2, 'imports listed');
 assert((await call(`/api/sites/${site.id}/imports/${imp.body.id}`, { method: 'DELETE' })).status === 200, 'import deleted');
 assert((await call(`/api/sites/${site.id}/overview?${range}`)).body.current.sessions === 0, 'its visits are gone');
 
+// ---- Team: viewers and admins (Phase H)
+/** A second browser with its own cookies. */
+function browser() {
+  const own = new Map();
+  return async (path, opts = {}) => {
+    const res = await fetch(BASE + path, {
+      ...opts,
+      headers: { 'content-type': 'application/json', origin: BASE, 'user-agent': OWNER_UA, cookie: [...own].map(([k, v]) => `${k}=${v}`).join('; '), ...(opts.headers ?? {}) },
+    });
+    for (const c of res.headers.getSetCookie()) {
+      const [pair] = c.split(';');
+      const [k, v] = [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)];
+      if (/max-age=0/i.test(c) || v === '') own.delete(k);
+      else own.set(k, v);
+    }
+    const text = await res.text();
+    let body;
+    try { body = JSON.parse(text); } catch { body = text; }
+    return { status: res.status, body };
+  };
+}
+const other = (await call('/api/sites', { method: 'POST', body: JSON.stringify({ domain: 'other-smoke.in', name: 'Other' }) })).body;
+const inv = await call('/api/team', { method: 'POST', body: JSON.stringify({ email: 'Viewer@Smoke.test', role: 'viewer', site_ids: [site.id] }) });
+assert(inv.status === 200 && inv.body.user.status === 'invited' && /\/invite#[\w-]{40,}$/.test(inv.body.link), 'owner invites a viewer and gets a link');
+assert((await call('/api/team', { method: 'POST', body: JSON.stringify({ email: 'viewer@smoke.test', role: 'viewer', site_ids: [site.id] }) })).status === 409, 'the same email cannot be invited twice');
+const token = inv.body.link.split('#')[1];
+const viewer = browser();
+assert((await viewer('/api/invite/info', { method: 'POST', body: JSON.stringify({ token }) })).body.email === 'viewer@smoke.test', 'invite link shows who it is for');
+assert((await viewer('/api/invite/accept', { method: 'POST', body: JSON.stringify({ token, name: 'Vee', password: 'short' }) })).status === 400, 'short passwords refused');
+assert((await viewer('/api/invite/accept', { method: 'POST', body: JSON.stringify({ token, name: 'Vee', password: 'viewer-password-123' }) })).status === 200, 'viewer joins with a password');
+assert((await viewer('/api/invite/accept', { method: 'POST', body: JSON.stringify({ token, password: 'another-password-1' }) })).status === 404, 'an invite link works once');
+const vme = (await viewer('/api/auth/me')).body;
+assert(vme.loggedIn && vme.user.role === 'viewer' && vme.user.admin === false && vme.user.site_ids.join() === site.id, 'viewer is signed in as a viewer');
+const vSites = (await viewer('/api/sites')).body;
+assert(vSites.length === 1 && vSites[0].id === site.id && vSites[0].api_key === undefined, 'viewer sees only their site, without its keys');
+assert((await viewer(`/api/sites/${other.id}/overview?period=today`)).status === 404, "viewer can't open other sites");
+assert((await viewer(`/api/sites/${site.id}/overview?period=today`)).status === 200, 'viewer reads the dashboard');
+assert((await viewer(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ name: 'Hacked' }) })).status === 403, "viewer can't change settings");
+assert((await viewer(`/api/sites/${site.id}/providers`)).status === 403 && (await viewer(`/api/sites/${site.id}/alerts`)).status === 403, "viewer can't see payment connections or alert channels");
+assert((await viewer('/api/sites', { method: 'POST', body: JSON.stringify({ domain: 'x-smoke.in' }) })).status === 403, "viewer can't add websites");
+assert((await viewer('/api/team')).status === 403 && (await viewer('/api/keys')).status === 403 && (await viewer('/api/auth/activity')).status === 403, "viewer can't see the team, API keys or sign-in security");
+// Signing in again later, with the member's own password
+const viewer2 = browser();
+assert((await viewer2('/api/auth/login', { method: 'POST', body: JSON.stringify({ email: 'viewer@smoke.test', password: 'viewer-password-123' }) })).status === 200, 'viewer signs in with their password');
+assert((await viewer2('/api/auth/password', { method: 'POST', body: JSON.stringify({ current: 'viewer-password-123', next: 'viewer-password-456' }) })).status === 200, 'viewer changes their password');
+assert((await viewer2('/api/auth/me')).body.loggedIn === true && (await viewer('/api/auth/me')).body.loggedIn === false, 'the new password keeps this device and signs out the others');
+// An admin: changes settings, but not the team or sign-in security
+const adm = await call('/api/team', { method: 'POST', body: JSON.stringify({ email: 'admin@smoke.test', role: 'admin' }) });
+const admin = browser();
+await admin('/api/invite/accept', { method: 'POST', body: JSON.stringify({ token: adm.body.link.split('#')[1], password: 'admin-password-123' }) });
+assert((await admin('/api/sites')).body.length >= 2, 'admin sees every site');
+assert((await admin(`/api/sites/${other.id}`, { method: 'PATCH', body: JSON.stringify({ name: 'Other renamed' }) })).body.name === 'Other renamed', 'admin changes settings');
+assert((await admin('/api/team')).status === 403 && (await admin('/api/auth/logout-all', { method: 'POST' })).status === 403, "admin can't manage the team or sign everyone out");
+const team = (await call('/api/team')).body;
+assert(team.length === 2 && team.every((m) => m.status === 'active'), 'owner sees both members as active');
+const vid2 = team.find((m) => m.role === 'viewer').id;
+assert((await call(`/api/team/${vid2}`, { method: 'PATCH', body: JSON.stringify({ site_ids: [other.id] }) })).body.site_ids.join() === other.id, 'owner changes a viewer’s sites');
+assert((await viewer2(`/api/sites/${site.id}/overview?period=today`)).status === 404 && (await viewer2(`/api/sites/${other.id}/overview?period=today`)).status === 200, 'the change applies at once');
+for (const m of team) await call(`/api/team/${m.id}`, { method: 'DELETE' });
+assert((await viewer2('/api/auth/me')).body.loggedIn === false && (await admin('/api/sites')).status === 401, 'removed members are signed out');
+await call(`/api/sites/${other.id}`, { method: 'DELETE' });
+
 // Pages
 const page = await fetch(BASE + '/admin-login');
 assert(page.status === 200 && /script-src 'self'/.test(page.headers.get('content-security-policy') ?? '') && page.headers.get('x-robots-tag') === 'noindex', 'sign-in page served with a strict policy, kept out of search');
