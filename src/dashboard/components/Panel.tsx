@@ -2,7 +2,8 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { usePref } from '../lib/prefs';
 import { qs, type BreakdownRow } from '../lib/api';
 import { useDash } from '../lib/context';
-import { countryName, fmtNumber, fmtPct } from '../lib/format';
+import { downloadCsv } from '../lib/csv';
+import { countryName, fmtDuration, fmtNumber, fmtPct } from '../lib/format';
 import { useApi } from '../lib/useApi';
 import { BrowserIcon, ChannelIcon, DeviceIcon, Favicon, Flag, OSIcon, SourceIcon } from './Icons';
 import { Modal } from './Modal';
@@ -126,6 +127,8 @@ function Bars({ rows, dim, tab, sort, limit, onPick }: { rows: BreakdownRow[]; d
               <div className="mb-1.5 truncate font-medium">{r.label ?? '(none)'}</div>
               <Tip label="Visitors" value={fmtNumber(r.visitors)} />
               {r.pageviews !== undefined && dim === 'page' && <Tip label="Pageviews" value={fmtNumber(r.pageviews)} />}
+              {dim === 'page' && r.time != null && <Tip label="Time on page" value={fmtDuration(r.time)} />}
+              {dim === 'page' && r.scroll != null && <Tip label="Scrolled" value={`${r.scroll}%`} />}
               <Tip label="Revenue" value={money(r.revenue)} />
               <Tip label="Customers" value={String(r.customers)} />
               <Tip label="Conversion" value={r.visitors ? fmtPct(r.customers / r.visitors, 1) : '—'} />
@@ -146,7 +149,7 @@ const Tip = ({ label, value }: { label: string; value: string }) => (
 );
 
 export function Panel({ tabs }: { tabs: TabDef[] }) {
-  const { site, base, q, reloadKey, addFilter, money } = useDash();
+  const { site, base, q, reloadKey, addFilter, money, decimals } = useDash();
   const [saved, setActive] = usePref(`gi_tab_${tabs[0].dim}`, tabs[0].dim);
   const active = tabs.some((t) => t.dim === saved) ? saved : tabs[0].dim;
   const [sort, setSort] = usePref<'visitors' | 'revenue'>(`gi_sort_${tabs[0].dim}`, 'visitors');
@@ -194,19 +197,41 @@ export function Panel({ tabs }: { tabs: TabDef[] }) {
         {data && data.length === 0 && <p className="px-3 py-10 text-center text-sm text-stone-400">Nothing yet for these dates.</p>}
         {data && <Bars rows={data} dim={active} tab={tab} sort={sort} limit={10} onPick={pick} />}
       </div>
-      {data && data.length > 10 && (
+      {data && data.length > 0 && (
         <button className="mx-auto mb-3 rounded-md px-3 py-1 text-xs font-medium text-stone-500 hover:bg-stone-100 hover:text-ink" onClick={() => setDetails(true)}>
-          See all {data.length}
+          {data.length > 10 ? `See all ${data.length}` : 'Details and CSV'}
         </button>
       )}
       <Modal open={details} onClose={() => setDetails(false)} title={tab.label} width="max-w-3xl">
-        <input className="input mb-4" placeholder={`Search ${tab.label.toLowerCase()}`} value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
+        <div className="mb-4 flex gap-2">
+          <input className="input" placeholder={`Search ${tab.label.toLowerCase()}`} value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
+          <button
+            className="btn shrink-0"
+            onClick={() =>
+              downloadCsv(
+                `${site.domain}-${tab.label.toLowerCase().replace(/\s+/g, '-')}-${q.period}.csv`,
+                [tab.label, 'Visitors', ...(active === 'page' ? ['Pageviews', 'Avg time on page (s)', 'Avg scroll (%)'] : []), `Revenue (${site.currency})`, 'Customers'],
+                filtered.map((r) => [
+                  r.label ?? '',
+                  r.visitors,
+                  ...(active === 'page' ? [r.pageviews ?? '', r.time != null ? Math.round(r.time / 1000) : '', r.scroll ?? ''] : []),
+                  (r.revenue / 10 ** decimals).toFixed(decimals),
+                  r.customers,
+                ]),
+              )
+            }
+          >
+            Download CSV
+          </button>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs text-stone-500">
                 <th className="pb-2 font-normal">{tab.label}</th>
                 <th className="pb-2 text-right font-normal">Visitors</th>
+                {active === 'page' && <th className="pb-2 text-right font-normal">Time</th>}
+                {active === 'page' && <th className="pb-2 text-right font-normal">Scroll</th>}
                 <th className="pb-2 text-right font-normal">Revenue</th>
                 <th className="pb-2 text-right font-normal">Conv.</th>
                 <th className="pb-2 text-right font-normal">Rev/visitor</th>
@@ -217,6 +242,8 @@ export function Panel({ tabs }: { tabs: TabDef[] }) {
                 <tr key={i} className={`border-t border-stone-100 ${tab.filter ? 'cursor-pointer hover:bg-stone-50' : ''}`} onClick={() => pick(r)}>
                   <td className="max-w-[320px] py-2"><div className="flex min-w-0 items-center gap-2">{renderLabel(active, r)}</div></td>
                   <td className="num py-2 text-right">{fmtNumber(r.visitors)}</td>
+                  {active === 'page' && <td className="num py-2 text-right">{r.time != null ? fmtDuration(r.time) : '—'}</td>}
+                  {active === 'page' && <td className="num py-2 text-right">{r.scroll != null ? `${r.scroll}%` : '—'}</td>}
                   <td className="num py-2 text-right">{money(r.revenue)}</td>
                   <td className="num py-2 text-right">{r.visitors ? fmtPct(r.customers / r.visitors, 1) : '—'}</td>
                   <td className="num py-2 text-right">{r.visitors ? money(r.revenue / r.visitors) : '—'}</td>

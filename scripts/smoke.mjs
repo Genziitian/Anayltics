@@ -324,6 +324,34 @@ for (const g of ['hour', 'day', 'week', 'month']) {
   assert(res.status === 200, `granularity ${g} -> ${res.body.range.granularity}`);
 }
 
+// ---- Phase A: engagement, events, client revenue, hash routes, retention, export
+const ea = fresh();
+await event(site.id, { t: 'pageview', u: 'https://smoke-test.in/guide', r: '', vid: ea.v, sid: ea.s });
+await event(site.id, { t: 'ping', u: 'https://smoke-test.in/guide', d: 30000, s: 40, vid: ea.v, sid: ea.s });
+await event(site.id, { t: 'ping', u: 'https://smoke-test.in/guide', d: 15000, s: 85, vid: ea.v, sid: ea.s });
+const guide = (await call(`/api/sites/${site.id}/breakdown?period=today&dim=page`)).body.find((x) => x.label === '/guide');
+assert(guide && guide.time === 45000 && guide.scroll === 85, `time on page 45s and scroll 85% (got ${guide?.time}, ${guide?.scroll})`);
+await event(site.id, { t: 'goal', u: 'https://smoke-test.in/guide', n: 'signup', p: { plan: 'pro', seats: 3, junk: { x: 1 }, long: 'y'.repeat(900) }, vid: ea.v, sid: ea.s });
+await event(site.id, { t: 'goal', u: 'https://smoke-test.in/guide', n: 'signup', p: { plan: 'free' }, vid: fresh().v, sid: fresh().s });
+const ev = (await call(`/api/sites/${site.id}/event?period=today&name=signup`)).body;
+assert(ev.props.plan?.length === 2 && ev.props.seats?.[0]?.value === '3' && !ev.props.junk && ev.props.long?.[0]?.value.length === 500, 'event properties broken down by value (nested dropped, long cut)');
+assert(ev.series.reduce((n, b) => n + b.completions, 0) === 2, 'event completions over time');
+await event(site.id, { t: 'revenue', u: 'https://smoke-test.in/thanks', n: 'INR', p: { amount: 29900, id: 'web_order_1' }, vid: ea.v, sid: ea.s });
+await event(site.id, { t: 'revenue', u: 'https://smoke-test.in/thanks', n: 'INR', p: { amount: 29900, id: 'web_order_1' }, vid: ea.v, sid: ea.s });
+await event(site.id, { t: 'revenue', u: 'https://smoke-test.in/thanks', n: 'INR', p: { amount: -5 }, vid: ea.v, sid: ea.s });
+const clientPays = (await call(`/api/sites/${site.id}/visitors/${ea.v}`)).body.payments;
+assert(clientPays.length === 1 && clientPays[0].amount === 29900 && clientPays[0].verified === false && clientPays[0].provider === 'client', 'browser-reported revenue stored once, marked unverified');
+const hv = fresh();
+await event(site.id, { t: 'pageview', u: 'https://smoke-test.in/app/#/billing', hp: '#/billing', r: '', vid: hv.v, sid: hv.s });
+assert((await call(`/api/sites/${site.id}/breakdown?period=today&dim=page`)).body.some((x) => x.label === '/app#/billing'), 'hash routes are pages');
+const ret = (await call(`/api/sites/${site.id}/retention?period=30d&unit=week`)).body;
+assert(ret.cohorts.length >= 1 && ret.cohorts[0].size > 0 && ret.cohorts[0].retained[0] === ret.cohorts[0].size, `retention cohorts (${ret.cohorts[0]?.size} in the first)`);
+const csv = await fetch(`${BASE}/api/sites/${site.id}/export?type=payments&period=today`, { headers: { cookie: cookieHeader(), 'user-agent': OWNER_UA } });
+const csvText = await csv.text();
+assert(csv.headers.get('content-type')?.startsWith('text/csv') && csvText.startsWith('ts,id,provider') && csvText.includes('client:web_order_1'), 'payments CSV export');
+assert((await fetch(`${BASE}/api/sites/${site.id}/export?type=events&period=today`)).status === 401, 'export needs sign-in');
+for (const path of ['events', 'retention', 'ai']) assert((await fetch(`${BASE}/site/${site.id}/${path}`)).status === 200, `/site/…/${path} page`);
+
 // ---- Features merged from Open Analytics
 const who = (await call('/api/auth/me')).body;
 assert(who.loggedIn && who.user.admin && who.user.email === EMAIL.toLowerCase() && who.hosted === false, 'auth/me describes the owner');

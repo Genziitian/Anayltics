@@ -233,6 +233,9 @@ export interface BreakdownRow {
   customers: number;
   icon?: string | null;
   extra?: string | null;
+  /** Pages only: average engaged time (ms) and scroll depth (%) of views that reported them. */
+  time?: number | null;
+  scroll?: number | null;
 }
 
 export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<BreakdownRow[]> {
@@ -278,7 +281,8 @@ export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<Bre
     const [v, r] = await db.batch([
       db
         .prepare(
-          `SELECT e.path AS label, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews ${base}
+          `SELECT e.path AS label, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews,
+                  ROUND(AVG(e.engaged_ms)) AS time, ROUND(AVG(e.scroll)) AS scroll ${base}
            GROUP BY label ORDER BY visitors DESC LIMIT ${lim}`,
         )
         .bind(...params),
@@ -332,6 +336,7 @@ function merge(visits: any[], revenue: any[]): BreakdownRow[] {
     revenue: rev.get(v.label)?.revenue ?? 0,
     customers: rev.get(v.label)?.customers ?? 0,
     extra: v.extra ?? null,
+    ...(v.time !== undefined ? { time: v.time, scroll: v.scroll } : {}),
   }));
   // Sources that made money but had no visits in this period (paid later) still show up.
   const seen = new Set(visits.map((v) => v.label));
@@ -346,7 +351,8 @@ export async function customers(ctx: Ctx) {
   const join = hasFilters(ctx.filters) ? 'JOIN' : 'LEFT JOIN';
   const res = await db
     .prepare(
-      `SELECT p.id, p.ts, p.amount, p.currency, p.renewal, p.matched_by, p.email AS pay_email, p.name AS pay_name, p.visitor_id, p.session_id,
+      `SELECT p.id, p.ts, p.amount, p.currency, p.renewal, p.matched_by, p.provider, p.verified, p.orig_amount, p.orig_currency,
+              p.email AS pay_email, p.name AS pay_name, p.visitor_id, p.session_id,
               v.first_seen, v.name, v.email, v.user_id,
               s.source, s.channel, s.referrer_domain, s.utm_campaign, s.ref, s.country, s.city, s.device, s.os, s.browser, s.entry_page,
               (SELECT COUNT(*) FROM sessions s2 WHERE s2.site_id = p.site_id AND s2.visitor_id = p.visitor_id AND s2.started_at <= p.ts) AS visits
@@ -589,4 +595,89 @@ export async function sparklines(db: Db, siteIds: string[], period: string, now 
   for (const row of vs.results as any[]) out.get(row.site_id)!.series[row.b].visitors = row.v;
   for (const row of rs.results as any[]) out.get(row.site_id)!.series[row.b].revenue = row.r;
   return [...out.values()];
+}
+
+/** One custom event (goal): completions over time, and its properties broken down by value. */
+export async function eventDetail(ctx: Ctx, name: string) {
+  const { db, site, range } = ctx;
+  const f = filterSql(ctx.filters);
+  const join = hasFilters(ctx.filters) ? 'JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id' : '';
+  const where = `FROM events e ${join} WHERE e.site_id = ? AND e.type = 'goal' AND e.name = ? AND e.ts >= ? AND e.ts < ?${f.sql}`;
+  const params = [site.id, name, range.from, range.to, ...f.params];
+  const b = bucketSql('e.ts', range.granularity, ctx.offset);
+  const [series, props] = await db.batch([
+    db.prepare(`SELECT ${b} AS b, COUNT(*) AS n, COUNT(DISTINCT e.visitor_id) AS v ${where} GROUP BY b`).bind(...params),
+    db
+      .prepare(
+        `SELECT kv.key, kv.value, COUNT(*) AS n, COUNT(DISTINCT e.visitor_id) AS visitors
+         ${where.replace('WHERE', ', LATERAL jsonb_each_text(gi_jsonb(e.props)) kv WHERE')}
+         GROUP BY kv.key, kv.value ORDER BY kv.key, n DESC`,
+      )
+      .bind(...params),
+  ]);
+  const byBucket = new Map((series.results as { b: string; n: number; v: number }[]).map((r) => [r.b, r]));
+  const grouped: Record<string, { value: string; n: number; visitors: number }[]> = {};
+  for (const r of props.results as { key: string; value: string; n: number; visitors: number }[]) {
+    const list = (grouped[r.key] ??= []);
+    if (list.length < 25) list.push({ value: r.value, n: r.n, visitors: r.visitors });
+  }
+  return {
+    granularity: range.granularity,
+    series: bucketLabels(range, ctx.offset).map((bucket) => ({ bucket, completions: byBucket.get(bucket)?.n ?? 0, visitors: byBucket.get(bucket)?.v ?? 0 })),
+    props: grouped,
+  };
+}
+
+/**
+ * Retention cohorts: visitors grouped by the week (or month) of their first visit in the range, and how many
+ * came back in each following week (month). Filters apply to that first visit, e.g. "first came from Instagram".
+ */
+export async function retention(ctx: Ctx, unit: 'week' | 'month', periods = 12) {
+  const { db, site, range } = ctx;
+  const f = filterSql(ctx.filters);
+  const off = Math.trunc(ctx.offset);
+  const trunc = (col: string) => `DATE_TRUNC('${unit}', TO_TIMESTAMP((${col} + ${off}) / 1000.0) AT TIME ZONE 'UTC')`;
+  const k = unit === 'week' ? `FLOOR(EXTRACT(EPOCH FROM (a.p - c.c)) / 604800)::int` : `((EXTRACT(YEAR FROM a.p) - EXTRACT(YEAR FROM c.c)) * 12 + EXTRACT(MONTH FROM a.p) - EXTRACT(MONTH FROM c.c))::int`;
+  const rows = await db
+    .prepare(
+      `WITH first AS (
+         SELECT DISTINCT ON (visitor_id) visitor_id, id, started_at FROM sessions WHERE site_id = ? ORDER BY visitor_id, started_at
+       ), c AS (
+         SELECT fs.visitor_id, ${trunc('fs.started_at')} AS c
+         FROM first fs JOIN sessions s ON s.site_id = ? AND s.id = fs.id
+         WHERE fs.started_at >= ? AND fs.started_at < ?${f.sql}
+       ), a AS (
+         SELECT DISTINCT c.visitor_id, c.c, ${trunc('s.started_at')} AS p
+         FROM c JOIN sessions s ON s.site_id = ? AND s.visitor_id = c.visitor_id
+       )
+       SELECT TO_CHAR(c.c, 'YYYY-MM-DD') AS cohort, ${k} AS k, COUNT(*) AS n
+       FROM a JOIN c ON c.visitor_id = a.visitor_id AND c.c = a.c
+       GROUP BY 1, 2 ORDER BY 1, 2`,
+    )
+    .bind(site.id, site.id, range.from, range.to, ...f.params, site.id)
+    .all<{ cohort: string; k: number; n: number }>();
+  const cohorts = new Map<string, number[]>();
+  for (const r of rows.results) {
+    if (r.k < 0 || r.k > periods) continue;
+    const list = cohorts.get(r.cohort) ?? Array(periods + 1).fill(0);
+    list[r.k] = r.n;
+    cohorts.set(r.cohort, list);
+  }
+  // A cohort can only have come back in periods that have started; later cells are left out (null).
+  const today = new Date(Date.now() + off);
+  const elapsed = (cohort: string) => {
+    const d = new Date(cohort + 'T00:00:00Z');
+    return unit === 'week'
+      ? Math.floor((today.getTime() - d.getTime()) / (7 * 86_400_000))
+      : (today.getUTCFullYear() - d.getUTCFullYear()) * 12 + today.getUTCMonth() - d.getUTCMonth();
+  };
+  return {
+    unit,
+    periods,
+    cohorts: [...cohorts.entries()].map(([cohort, counts]) => ({
+      cohort,
+      size: counts[0],
+      retained: counts.map((n, i) => (i <= elapsed(cohort) ? n : null)),
+    })),
+  };
 }

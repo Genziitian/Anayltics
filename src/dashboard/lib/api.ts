@@ -88,6 +88,9 @@ export interface BreakdownRow {
   revenue: number;
   customers: number;
   extra?: string | null;
+  /** Pages: average engaged time (ms) and scroll depth (%). */
+  time?: number | null;
+  scroll?: number | null;
 }
 
 export type Filters = Record<string, string>;

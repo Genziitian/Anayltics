@@ -26,7 +26,7 @@ app.use('/assets/*', async (c, next) => {
 app.use('*', serveStatic({ root: STATIC_ROOT }));
 // Single-page app: the dashboard's own pages get index.html; anything else gets the same page with a real 404
 // (the app shows "There's nothing here").
-const APP_PAGES = /^\/(admin-login|site\/[\w-]+(\/settings|\/live)?\/?)?$/;
+const APP_PAGES = /^\/(admin-login|site\/[\w-]+(\/settings|\/live|\/events|\/retention|\/ai)?\/?)?$/;
 let indexHtml: string | null = null;
 app.get('*', async (c) => {
   indexHtml ??= await readFile(join(STATIC_ROOT, 'index.html'), 'utf8');

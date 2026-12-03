@@ -6,10 +6,11 @@ import { recordCrawl } from './crawls';
 import { db as defaultDb, type Db, type Statement } from './db';
 import { getSite, type AppEnv, type Site } from './env';
 import { clientIp, geoOf, type Geo } from './lib/net';
+import { cleanProps } from './lib/props';
 import { isBot, parseUA } from './lib/ua';
-import { creditedSessionSql, normalizePhone } from './payments';
+import { creditedSessionSql, normalizePhone, recordPayment } from './payments';
 
-const TYPES = new Set(['pageview', 'goal', 'outbound', 'ping', 'identify', 'claim']);
+const TYPES = new Set(['pageview', 'goal', 'outbound', 'ping', 'identify', 'claim', 'revenue']);
 const MAX_PING_MS = 10 * 60_000;
 
 interface Payload {
@@ -22,7 +23,18 @@ interface Payload {
   sw?: number;
   n?: string;
   p?: Record<string, unknown>;
+  /** Engaged milliseconds since the last ping. */
   d?: number;
+  /** Deepest scroll on the current page so far, 0-100. */
+  s?: number;
+  /** Hash route (#/pricing) for sites that route with the URL hash (data-hash). */
+  hp?: string;
+}
+
+/** The page's path, plus the hash route when the site routes with #/… (sent as `hp` by the tracker). */
+export function pagePath(url: URL, hp: unknown): string {
+  const path = normalizePath(url.pathname);
+  return typeof hp === 'string' && /^#[!/]/.test(hp) ? (path + hp).slice(0, 500) : path;
 }
 
 const clip = (s: unknown, n = 255): string | null =>
@@ -100,15 +112,47 @@ export async function handleEvent(c: Context<AppEnv>) {
 }
 
 export async function ingest(db: Db, site: Site, body: Payload, url: URL, ua: string, geo: Geo, now: number) {
-  const path = normalizePath(url.pathname);
+  const path = pagePath(url, body.hp);
   const { t, vid, sid } = body;
 
   if (t === 'ping') {
     const ms = Math.max(0, Math.min(MAX_PING_MS, Math.round(Number(body.d) || 0)));
-    await db
-      .prepare('UPDATE sessions SET duration = duration + ?, last_seen_at = ? WHERE site_id = ? AND id = ?')
-      .bind(ms, now, site.id, sid)
-      .run();
+    const scroll = Number.isFinite(Number(body.s)) ? Math.max(0, Math.min(100, Math.round(Number(body.s)))) : null;
+    await db.batch([
+      db.prepare('UPDATE sessions SET duration = duration + ?, last_seen_at = ? WHERE site_id = ? AND id = ?').bind(ms, now, site.id, sid),
+      // Time and scroll belong to the visit's latest view of this page.
+      db
+        .prepare(
+          `UPDATE events SET engaged_ms = COALESCE(engaged_ms, 0) + ?, scroll = GREATEST(COALESCE(scroll, 0), COALESCE(?, 0))
+           WHERE id = (SELECT id FROM events WHERE site_id = ? AND session_id = ? AND type = 'pageview' AND path = ? ORDER BY ts DESC LIMIT 1)`,
+        )
+        .bind(ms, scroll, site.id, sid, path),
+    ]);
+    return;
+  }
+
+  // gitracker('revenue', 49900, 'INR', { id: 'order_123' }): a payment reported by the page itself, for
+  // providers without a webhook. It can't be checked with the provider, so it's marked unverified.
+  if (t === 'revenue') {
+    const p = body.p ?? {};
+    const amount = Math.round(Number(p.amount));
+    const currency = String(body.n ?? site.currency).toUpperCase();
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e11 || !/^[A-Z]{3}$/.test(currency)) return;
+    const ref = typeof p.id === 'string' && /^[\w.:-]{1,80}$/.test(p.id) ? p.id : null;
+    await recordPayment(db, site, {
+      // With the site's own order id, a repeated call (a reload of the thank-you page) is stored once.
+      id: `client:${ref ?? crypto.randomUUID()}`,
+      provider: 'client',
+      ts: now,
+      amount,
+      kind: 'payment',
+      currency,
+      visitorId: vid,
+      sessionId: sid,
+      email: clip(p.email, 200)?.toLowerCase() ?? null,
+      name: clip(p.name, 128),
+      verified: false,
+    });
     return;
   }
 
@@ -161,7 +205,7 @@ export async function ingest(db: Db, site: Site, body: Payload, url: URL, ua: st
   } else if (t === 'goal') {
     const name = clip(body.n, 64);
     if (!name) return;
-    const props = body.p && typeof body.p === 'object' ? JSON.stringify(body.p).slice(0, 1000) : null;
+    const props = cleanProps(body.p);
     stmts.push(
       db.prepare('UPDATE sessions SET goals = goals + 1, last_seen_at = ? WHERE site_id = ? AND id = ?').bind(now, site.id, sid),
       insertEvent(db, site.id, sid, vid, now, 'goal', name, path, props),

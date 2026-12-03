@@ -7,6 +7,7 @@ import { Login } from './pages/Login';
 import { PublicEntry } from './pages/Public';
 import { Settings } from './pages/Settings';
 import { Sites } from './pages/Sites';
+import type { Section } from './components/SectionNav';
 
 export function navigate(to: string, { replace = false }: { replace?: boolean } = {}) {
   // A replaced entry keeps its state, so a page opened from a bookmark still knows there is no in-app page behind it.
@@ -30,7 +31,8 @@ const HOME_TITLE = BRAND;
 const HOME_DESCRIPTION = `${BRAND}: visitors, sources and revenue for your websites.`;
 /** The owner's sign-in page. Nothing links to it: the owner types it in. */
 export const ADMIN_LOGIN = '/admin-login';
-const APP_PAGE = /^\/(admin-login|site\/[\w-]+(\/settings|\/live)?\/?)$/;
+const APP_PAGE = /^\/(admin-login|site\/[\w-]+(\/settings|\/live|\/events|\/retention|\/ai)?\/?)$/;
+const SECTION_PAGE = /^\/site\/([\w-]+)\/(events|retention|ai)\/?$/;
 const LIVE_PAGE = /^\/site\/([\w-]+)\/live\/?$/;
 
 function setTag(selector: string, create: () => HTMLElement, attr: string, value: string) {
@@ -119,13 +121,14 @@ export function App() {
     const settings = /^\/site\/([\w-]+)\/settings\/?$/.exec(path);
     const live = LIVE_PAGE.exec(path);
     const site = /^\/site\/([\w-]+)\/?$/.exec(path);
+    const section = SECTION_PAGE.exec(path);
     // The dashboard stays mounted while its settings panel opens and closes over it.
-    const dashboardId = settings?.[1] ?? site?.[1];
+    const dashboardId = settings?.[1] ?? site?.[1] ?? section?.[1];
     page = live ? (
       <LivePage key={path} siteId={live[1]} readOnly={false} />
     ) : dashboardId ? (
       <>
-        <Dashboard key={dashboardId} siteId={dashboardId} />
+        <Dashboard key={dashboardId} siteId={dashboardId} section={(section?.[2] ?? '') as Section} />
         {settings && <Settings siteId={dashboardId} />}
       </>
     ) : (

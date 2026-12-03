@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 const SOURCE = readFileSync(new URL('../public/js/gi.js', import.meta.url), 'utf8');
 
 /** Run the tracker in a tiny fake browser and collect what it sends. */
-function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; href?: string; openedAs?: string; before?: (window: any) => void } = {}) {
+function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; href?: string; openedAs?: string; before?: (window: any) => void; dnt?: boolean } = {}) {
   const listeners: Record<string, ((e: any) => void)[]> = {};
   const on = (type: string, fn: (e: any) => void) => (listeners[type] ??= []).push(fn);
   const attrs: Record<string, string> = { 'data-website-id': 'site1234', ...opts.attrs };
@@ -49,10 +49,11 @@ function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; h
   const u = new URL(href);
   const window: any = {
     document,
-    location: { hostname: u.hostname, href, pathname: u.pathname, search: u.search, protocol: u.protocol, origin: u.origin },
+    location: { hostname: u.hostname, href, pathname: u.pathname, search: u.search, hash: u.hash, protocol: u.protocol, origin: u.origin },
     performance: { getEntriesByType: () => [{ name: opts.openedAs ?? href }] },
     navigator: {
       webdriver: false,
+      doNotTrack: opts.dnt ? '1' : null,
       sendBeacon: (_url: string, blob: Blob) => {
         sent.push(blob.text().then(JSON.parse));
         return true;
@@ -89,7 +90,9 @@ function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; h
   });
   /** A click somewhere on the page (the tracker listens in the capture phase). */
   const press = () => (listeners.pointerdown ?? []).forEach((fn) => fn({ target: null }));
-  return { window, FakeRazorpay, jar, press, sent: () => Promise.all(sent) };
+  /** A click on an element; `find` answers element.closest(selector). */
+  const click = (find: (selector: string) => any) => (listeners.click ?? []).forEach((fn) => fn({ target: { closest: find } }));
+  return { window, FakeRazorpay, jar, press, click, sent: () => Promise.all(sent) };
 }
 
 describe('tracker: Razorpay Checkout', () => {
@@ -257,5 +260,61 @@ describe('tracker: alongside a site that hooks Razorpay itself', () => {
     expect(events.filter((e) => e.t === 'claim')).toHaveLength(1);
     expect(events.filter((e) => e.n === 'razorpay_checkout_open')).toHaveLength(1);
     expect(log).toEqual(['site-handler', 'merchant-handler:pay_Twice00001']);
+  });
+});
+
+describe('tracker: modules and options', () => {
+  it('reports revenue with gitracker("revenue", amount, currency, { id })', async () => {
+    const env = load();
+    env.window.gitracker('revenue', 49900, 'INR', { id: 'order_1' });
+    const rev = (await env.sent()).find((e) => e.t === 'revenue');
+    expect(rev).toMatchObject({ n: 'INR', p: { amount: 49900, id: 'order_1' } });
+  });
+
+  it('skips excluded pages, but still records payments there', async () => {
+    const env = load({ href: 'https://shop.example.in/admin/users', attrs: { 'data-exclude': '/admin/*, /preview/*' } });
+    env.window.gitracker('goal', 'clicked');
+    env.window.gitracker('revenue', 100, 'INR');
+    const types = (await env.sent()).map((e) => e.t);
+    expect(types).toEqual(['revenue']);
+  });
+
+  it('counts file downloads as a goal instead of an outbound link', async () => {
+    const env = load();
+    const anchor = { href: 'https://cdn.example.com/files/guide.pdf', hasAttribute: () => false };
+    env.click((sel) => (sel === 'a[href]' ? anchor : null));
+    const events = await env.sent();
+    expect(events.find((e) => e.t === 'goal')).toMatchObject({ n: 'File download', p: { file: 'https://cdn.example.com/files/guide.pdf' } });
+    expect(events.some((e) => e.t === 'outbound')).toBe(false);
+  });
+
+  it('still reports ordinary outbound links', async () => {
+    const env = load();
+    env.click((sel) => (sel === 'a[href]' ? { href: 'https://github.com/x', hasAttribute: () => false } : null));
+    expect((await env.sent()).find((e) => e.t === 'outbound')).toMatchObject({ n: 'https://github.com/x' });
+  });
+
+  it('treats #/routes as pages with data-hash', async () => {
+    const env = load({ href: 'https://shop.example.in/#/pricing', attrs: { 'data-hash': '' } });
+    expect((await env.sent())[0]).toMatchObject({ t: 'pageview', hp: '#/pricing' });
+  });
+
+  it('reports 404 pages', async () => {
+    const env = load({ href: 'https://shop.example.in/nope' });
+    env.window.gitracker('404');
+    expect((await env.sent()).find((e) => e.t === 'goal')).toMatchObject({ n: '404', p: { path: '/nope' } });
+  });
+
+  it('respects Do Not Track with data-dnt, and sends nothing', async () => {
+    const env = load({ dnt: true, attrs: { 'data-dnt': '' } });
+    env.window.gitracker('goal', 'x');
+    expect(await env.sent()).toHaveLength(0);
+  });
+
+  it('sends no automatic pageview with data-manual', async () => {
+    const env = load({ attrs: { 'data-manual': '' } });
+    expect(await env.sent()).toHaveLength(0);
+    env.window.gitracker('pageview');
+    expect((await env.sent())[0]).toMatchObject({ t: 'pageview' });
   });
 });

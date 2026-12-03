@@ -7,6 +7,9 @@ import type { Site } from '../src/server/env';
 import { dodoPaymentInput } from '../src/server/dodo';
 import { verifyRazorpaySignature, verifyStandardWebhook } from '../src/server/lib/crypto';
 import { pickClientIp } from '../src/server/lib/net';
+import { cleanProps } from '../src/server/lib/props';
+import { csvCell, toCsv } from '../src/server/lib/csv';
+import { pagePath } from '../src/server/collect';
 import { bucketLabels, resolveRange, startOfDay, tzOffset } from '../src/server/lib/time';
 import { isBot, parseUA } from '../src/server/lib/ua';
 import { normalizePhone } from '../src/server/payments';
@@ -200,5 +203,26 @@ describe('client IP behind proxies', () => {
     expect(pickClientIp(from({ 'true-client-ip': '49.36.0.2' }), spec)?.source).toBe('true-client-ip');
     expect(pickClientIp(from({ 'x-forwarded-for': '49.36.0.3, 10.0.0.1' }), spec)).toEqual({ ip: '49.36.0.3', source: 'x-forwarded-for:first' });
     expect(pickClientIp(from({}), spec)).toBeNull();
+  });
+});
+
+describe('event properties, paths and CSV', () => {
+  it('keeps event properties small and always valid JSON', () => {
+    expect(cleanProps({ plan: 'pro', seats: 3, trial: true, nested: { a: 1 }, list: [1], fn: null })).toBe('{"plan":"pro","seats":3,"trial":true}');
+    expect(JSON.parse(cleanProps({ long: 'x'.repeat(2000) })!).long).toHaveLength(500);
+    expect(Object.keys(JSON.parse(cleanProps(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}`, i])))!))).toHaveLength(40);
+    expect(cleanProps('nope')).toBeNull();
+    expect(cleanProps({})).toBeNull();
+  });
+  it('adds hash routes to the path only when they look like routes', () => {
+    expect(pagePath(new URL('https://a.in/app/'), '#/settings')).toBe('/app#/settings');
+    expect(pagePath(new URL('https://a.in/docs'), '#install')).toBe('/docs');
+    expect(pagePath(new URL('https://a.in/'), undefined)).toBe('/');
+  });
+  it('writes CSV that spreadsheets open safely', () => {
+    expect(csvCell('=HYPERLINK("x")')).toBe(`"'=HYPERLINK(""x"")"`);
+    expect(csvCell('a,b')).toBe('"a,b"');
+    expect(csvCell(null)).toBe('');
+    expect(toCsv(['a', 'b'], [{ a: 1, b: 'x' }])).toBe('a,b\r\n1,x\r\n');
   });
 });

@@ -11,7 +11,8 @@ import { randomId } from './lib/crypto';
 import { handleGoalApi, handlePaymentApi, rematchPayments } from './payments';
 import { handleRazorpayWebhook, RazorpayApiError, syncRazorpay } from './razorpay';
 import { clientIp, geoOf, pickClientIp } from './lib/net';
-import { breakdown, customers, funnel, makeCtx, ONLINE_EVENTS, ONLINE_MS, overview, realtime, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
+import { toCsv } from './lib/csv';
+import { breakdown, customers, eventDetail, funnel, makeCtx, ONLINE_EVENTS, ONLINE_MS, overview, realtime, retention, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
 
 const app = new Hono<AppEnv>();
 
@@ -324,6 +325,58 @@ app.get('/api/sites/:id/overview', overviewHandler);
 app.get('/api/sites/:id/crawls', crawlsHandler);
 app.get('/api/sites/:id/breakdown', breakdownHandler);
 app.get('/api/sites/:id/realtime', async (c) => c.json(await realtime(db, c.get('site'))));
+
+// One custom event: completions over time and its properties (?name=signup).
+app.get('/api/sites/:id/event', async (c) => {
+  const name = c.req.query('name');
+  if (!name) return c.json({ error: 'name is required' }, 400);
+  return c.json(await eventDetail(makeCtx(c), name.slice(0, 120)));
+});
+
+// Retention cohorts by first visit (?unit=week|month).
+app.get('/api/sites/:id/retention', async (c) =>
+  c.json(await retention(makeCtx(c), c.req.query('unit') === 'month' ? 'month' : 'week')),
+);
+
+/** Raw data for the selected dates as CSV: ?type=sessions|events|payments (up to 100,000 rows). */
+const EXPORTS: Record<string, { columns: string[]; sql: string; time: string }> = {
+  sessions: {
+    columns: ['started_at', 'id', 'visitor_id', 'duration_ms', 'pageviews', 'goals', 'entry_page', 'exit_page', 'hostname', 'referrer', 'source', 'channel',
+      'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'ref', 'country', 'region', 'city', 'browser', 'os', 'device'],
+    sql: `SELECT TO_CHAR(TO_TIMESTAMP(started_at / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS started_at, id, visitor_id,
+            duration AS duration_ms, pageviews, goals, entry_page, exit_page, hostname, referrer, source, channel, utm_source, utm_medium,
+            utm_campaign, utm_term, utm_content, ref, country, region, city, browser, os, device FROM sessions`,
+    time: 'started_at',
+  },
+  events: {
+    columns: ['ts', 'type', 'name', 'path', 'props', 'engaged_ms', 'scroll', 'session_id', 'visitor_id'],
+    sql: `SELECT TO_CHAR(TO_TIMESTAMP(ts / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ts, type, name, path, props, engaged_ms, scroll,
+            session_id, visitor_id FROM events`,
+    time: 'ts',
+  },
+  payments: {
+    columns: ['ts', 'id', 'provider', 'kind', 'amount', 'currency', 'orig_amount', 'orig_currency', 'fee', 'method', 'verified', 'matched_by',
+      'visitor_id', 'session_id', 'customer_id', 'email', 'name', 'order_id', 'subscription_id', 'product_id', 'renewal'],
+    sql: `SELECT TO_CHAR(TO_TIMESTAMP(ts / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ts, id, provider, kind, amount, currency,
+            orig_amount, orig_currency, fee, method, verified, matched_by, visitor_id, session_id, customer_id, email, name, order_id,
+            subscription_id, product_id, renewal FROM payments`,
+    time: 'ts',
+  },
+};
+app.get('/api/sites/:id/export', async (c) => {
+  const type = c.req.query('type') ?? 'sessions';
+  const ex = EXPORTS[type];
+  if (!ex) return c.json({ error: 'type must be sessions, events or payments' }, 400);
+  const { site, range } = makeCtx(c);
+  const rows = await db
+    .prepare(`${ex.sql} WHERE site_id = ? AND ${ex.time} >= ? AND ${ex.time} < ? ORDER BY ${ex.time} LIMIT 100000`)
+    .bind(site.id, range.from, range.to)
+    .all();
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+  c.header('Content-Type', 'text/csv; charset=utf-8');
+  c.header('Content-Disposition', `attachment; filename="${site.domain}-${type}-${day(range.from)}-to-${day(range.to)}.csv"`);
+  return c.body(toCsv(ex.columns, rows.results));
+});
 
 app.post('/api/sites/:id/rematch', async (c) => c.json(await rematchPayments(db, c.get('site'))));
 

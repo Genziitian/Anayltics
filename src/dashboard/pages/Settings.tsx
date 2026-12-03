@@ -64,7 +64,7 @@ function Step({ n, title, children }: { n: number; title: ReactNode; children?: 
   );
 }
 
-type Tab = 'general' | 'install' | 'goals' | 'crawlers' | 'payments' | 'links' | 'sharing' | 'security' | 'delete';
+type Tab = 'general' | 'install' | 'goals' | 'crawlers' | 'payments' | 'links' | 'sharing' | 'export' | 'security' | 'delete';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'install', label: 'Install' },
@@ -73,6 +73,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'payments', label: 'Payments' },
   { id: 'links', label: 'Campaign links' },
   { id: 'sharing', label: 'Sharing' },
+  { id: 'export', label: 'Export data' },
   { id: 'security', label: 'Sign-in security' },
   { id: 'delete', label: 'Delete website' },
 ];
@@ -271,6 +272,8 @@ window.gitracker('identify', { email: user.email, phone: user.phone, name: user.
                   </div>
                 )}
               </Section>
+            ) : tab === 'export' ? (
+              <ExportData site={site} />
             ) : tab === 'security' ? (
               <SecurityPanel />
             ) : (
@@ -415,6 +418,38 @@ export async function onRequest(context) {
         Google and Bing sometimes run JavaScript, so a few of their visits are counted from the script alone. Crawlers that pretend to be a browser
         can't be told apart from people.
       </p>
+    </Section>
+  );
+}
+
+/** Raw sessions, events and payments as CSV, for spreadsheets or another tool. */
+function ExportData({ site }: { site: Site }) {
+  const [period, setPeriod] = useState('30d');
+  const href = (type: string) => `/api/sites/${site.id}/export?type=${type}&period=${period}`;
+  return (
+    <Section title="Export data" desc="Download the raw data behind the dashboard as CSV files (up to 100,000 rows each). Each panel's full list also has its own Download CSV button.">
+      <label className="label" htmlFor="export-period">
+        Dates
+      </label>
+      <select id="export-period" className="input w-auto" value={period} onChange={(e) => setPeriod(e.target.value)}>
+        <option value="7d">Last 7 days</option>
+        <option value="30d">Last 30 days</option>
+        <option value="90d">Last 90 days</option>
+        <option value="12m">Last 12 months</option>
+        <option value="all">All time</option>
+      </select>
+      <div className="mt-4 grid gap-2 sm:grid-cols-3">
+        <a className="btn justify-center" href={href('sessions')}>
+          Visits (sessions)
+        </a>
+        <a className="btn justify-center" href={href('events')}>
+          Pageviews and events
+        </a>
+        <a className="btn justify-center" href={href('payments')}>
+          Payments and refunds
+        </a>
+      </div>
+      <p className="hint mt-3">Times are in UTC. Amounts are in the smallest unit of {site.currency} (paise for INR).</p>
     </Section>
   );
 }

@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import { db, type Db } from './db';
 import type { AppEnv, Site } from './env';
 import { convertMinor } from './lib/fx';
+import { cleanProps } from './lib/props';
 
 export function currencyDecimals(currency: string): number {
   try {
@@ -37,6 +38,8 @@ export interface PaymentInput {
   subscriptionId?: string | null;
   productId?: string | null;
   renewal?: boolean;
+  /** False for payments reported by the browser (gitracker('revenue', …)), which can't be checked. */
+  verified?: boolean;
 }
 
 export type MatchedBy = 'metadata' | 'return_page' | 'customer' | 'email' | 'phone' | 'timing';
@@ -194,8 +197,8 @@ export async function recordPayment(db: Db, site: Site, p: PaymentInput) {
     db
       .prepare(
         `INSERT INTO payments (site_id, id, provider, ts, amount, kind, currency, fee, tax, method, visitor_id, session_id,
-           customer_id, email, phone, name, order_id, subscription_id, renewal, matched_by, orig_amount, orig_currency, product_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           customer_id, email, phone, name, order_id, subscription_id, renewal, matched_by, orig_amount, orig_currency, product_id, verified)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (site_id, id) DO UPDATE SET
            matched_by = CASE WHEN ${UPGRADE_MATCH} THEN EXCLUDED.matched_by ELSE payments.matched_by END,
            session_id = CASE WHEN ${UPGRADE_MATCH} THEN EXCLUDED.session_id ELSE payments.session_id END,
@@ -232,6 +235,7 @@ export async function recordPayment(db: Db, site: Site, p: PaymentInput) {
         foreign ? p.amount : null,
         foreign ? currency : null,
         p.productId ?? null,
+        p.verified ?? true,
       ),
   ];
   // A payment tells us who an anonymous visitor really is.
@@ -405,7 +409,7 @@ export async function handleGoalApi(c: Context<AppEnv>) {
     db.prepare('UPDATE sessions SET goals = goals + 1 WHERE site_id = ? AND id = ?').bind(site.id, s.id),
     db
       .prepare("INSERT INTO events (site_id, session_id, visitor_id, ts, type, name, path, props) VALUES (?, ?, ?, ?, 'goal', ?, ?, ?)")
-      .bind(site.id, s.id, vid, now, name, s.exit_page, b?.props ? JSON.stringify(b.props).slice(0, 1000) : null),
+      .bind(site.id, s.id, vid, now, name, s.exit_page, cleanProps(b?.props)),
   ]);
   return c.json({ ok: true });
 }

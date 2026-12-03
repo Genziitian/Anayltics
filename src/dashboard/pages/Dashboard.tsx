@@ -3,6 +3,10 @@ import { navigate } from '../App';
 import { CrawlersPanel } from '../components/CrawlersPanel';
 import { GoalsPanel } from '../components/GoalsPanel';
 import { OverviewCard } from '../components/OverviewCard';
+import { SectionNav, type Section } from '../components/SectionNav';
+import { AiView } from '../views/AiView';
+import { EventsView } from '../views/EventsView';
+import { RetentionView } from '../views/RetentionView';
 import { Panel, renderLabel } from '../components/Panel';
 import { Toolbar } from '../components/Toolbar';
 import { CloseIcon, GlobeIcon } from '../components/Icons';
@@ -51,7 +55,7 @@ function MapButton({ online, onOpen }: { online: number; onOpen: () => void }) {
   );
 }
 
-export function Dashboard({ siteId, readOnly = false }: { siteId: string; readOnly?: boolean }) {
+export function Dashboard({ siteId, readOnly = false, section = '' }: { siteId: string; readOnly?: boolean; section?: Section }) {
   const base = readOnly ? '/api/public/sites' : '/api/sites';
   const [q, update] = useQueryState(siteId);
   const [reloadKey, setReloadKey] = useState(0);
@@ -150,6 +154,14 @@ export function Dashboard({ siteId, readOnly = false }: { siteId: string; readOn
           </div>
         )}
 
+        {!readOnly && <SectionNav siteId={site.id} active={section} />}
+
+        {section === 'events' && <EventsView totalVisitors={overview?.current.visitors ?? 0} />}
+        {section === 'retention' && <RetentionView />}
+        {section === 'ai' && <AiView overview={overview} />}
+
+        {section === '' && (
+        <>
         <div className="mt-5">
           <OverviewCard data={overview} />
         </div>
@@ -194,6 +206,8 @@ export function Dashboard({ siteId, readOnly = false }: { siteId: string; readOn
         <div className="mt-3">
           <CrawlersPanel />
         </div>
+        </>
+        )}
 
         <p className="mt-8 text-center text-xs leading-relaxed text-stone-400">
           Days follow {site.timezone}. Revenue is in {site.currency}.

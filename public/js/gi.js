@@ -1,4 +1,11 @@
-/*! GI Tracker — <script defer data-website-id="SITE_ID" src="https://YOUR-HOST/js/gi.js"></script> */
+/*! GI Tracker — <script defer data-website-id="SITE_ID" src="https://YOUR-HOST/js/gi.js"></script>
+ * Options (attributes on the script tag): data-api, data-domain, data-allow-localhost, data-razorpay="false",
+ * data-hash (hash routes), data-manual (no automatic pageviews), data-exclude="/admin/*,/preview/*", data-dnt
+ * (respect Do Not Track), data-404 (report pages titled "404"/"not found"), data-downloads="false",
+ * data-outbound="false", data-debug.
+ * Queue calls made before the script loads:
+ *   window.gitracker = window.gitracker || function () { (window.gitracker.q = window.gitracker.q || []).push(arguments); };
+ */
 (function () {
   'use strict';
   var w = window, d = document, loc = w.location, nav = w.navigator;
@@ -10,6 +17,17 @@
   var allowLocal = script.hasAttribute('data-allow-localhost');
   var cookieDomain = script.getAttribute('data-domain');
   var instrumentRazorpay = script.getAttribute('data-razorpay') !== 'false';
+  var hashMode = script.hasAttribute('data-hash');
+  var manual = script.hasAttribute('data-manual');
+  var auto404 = script.hasAttribute('data-404');
+  var trackDownloads = script.getAttribute('data-downloads') !== 'false';
+  var trackOutbound = script.getAttribute('data-outbound') !== 'false';
+  var debug = script.hasAttribute('data-debug');
+  var dnt = script.hasAttribute('data-dnt') && (nav.doNotTrack === '1' || w.doNotTrack === '1' || nav.globalPrivacyControl === true);
+  // data-exclude="/admin/*, /preview/*": pages matching these (* is a wildcard) aren't tracked.
+  var exclude = (script.getAttribute('data-exclude') || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean).map(function (g) {
+    return new RegExp('^' + g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
+  });
   var VID = 'gi_vid', SID = 'gi_sid', YEAR = 31536000, SESSION = 1800;
 
   var queued = (w.gitracker && w.gitracker.q) || [];
@@ -24,7 +42,7 @@
   var ignored = false;
   try { ignored = localStorage.getItem('gi_ignore') === '1'; } catch (e) {}
   var local = /^(localhost|127\.|0\.0\.0\.0|\[::1\]|.*\.local$)/.test(loc.hostname) || loc.protocol === 'file:';
-  if (!siteId || ignored || nav.webdriver || (local && !allowLocal)) {
+  if (!siteId || ignored || dnt || nav.webdriver || (local && !allowLocal)) {
     w.gitracker = noop;
     w.gitracker.attribution = w.gitracker.razorpayNotes = function () { return {}; };
     w.gitracker.checkoutUrl = function (href) { return String(href); };
@@ -82,10 +100,22 @@
       return u.toString();
     } catch (e) { return href; }
   }
+  // With data-hash, #/pricing and #!/pricing are pages of their own.
+  function hashPath() {
+    return hashMode && /^#[!/]/.test(loc.hash) ? loc.hash.split('?')[0] : '';
+  }
+  function excluded() {
+    var p = loc.pathname + hashPath();
+    for (var i = 0; i < exclude.length; i++) if (exclude[i].test(p)) return true;
+    return false;
+  }
   function send(type, extra, beacon) {
+    // Payments are recorded on every page; everything else respects data-exclude.
+    if (type !== 'claim' && type !== 'revenue' && type !== 'ping' && excluded()) return;
     var id = ids();
-    var body = { w: siteId, t: type, u: cleanUrl(loc.href), vid: id.vid, sid: id.sid, sw: w.screen ? screen.width : 0 };
+    var body = { w: siteId, t: type, u: cleanUrl(loc.href), hp: hashPath() || undefined, vid: id.vid, sid: id.sid, sw: w.screen ? screen.width : 0 };
     for (var k in extra) if (extra[k] !== undefined) body[k] = extra[k];
+    if (debug) try { console.log('[gi]', type, body); } catch (e) {}
     var json = JSON.stringify(body);
     // text/plain keeps this a "simple" request: no CORS preflight, works with sendBeacon.
     if (beacon && nav.sendBeacon) {
@@ -96,12 +126,33 @@
     } catch (e) {}
   }
 
-  // ---- engaged time (only while the tab is visible)
+  // ---- engaged time (only while the tab is visible) and scroll depth, for the page being read.
+  // The page is remembered (curUrl): in single-page apps the address has already changed by the time the
+  // previous page's last ping goes out.
   var visibleSince = d.visibilityState === 'visible' ? Date.now() : 0;
-  var pending = 0, pings = 0;
+  var pending = 0, pings = 0, maxScroll = 0, curUrl = null, curHash = '', curExcluded = false;
+  function measureScroll() {
+    var el = d.documentElement, b = d.body;
+    if (!el) return;
+    var h = Math.max(el.scrollHeight || 0, b ? b.scrollHeight : 0);
+    var vh = w.innerHeight || el.clientHeight || 0;
+    var top = w.pageYOffset || el.scrollTop || 0;
+    var pct = h <= vh ? 100 : Math.round(Math.min(1, (top + vh) / h) * 100);
+    if (pct > maxScroll) maxScroll = pct;
+  }
+  var scrollQueued = false;
+  w.addEventListener('scroll', function () {
+    if (scrollQueued) return;
+    scrollQueued = true;
+    setTimeout(function () { scrollQueued = false; measureScroll(); }, 250);
+  }, { passive: true });
   function flushTime(beacon) {
     if (visibleSince) { pending += Date.now() - visibleSince; visibleSince = d.visibilityState === 'visible' ? Date.now() : 0; }
-    if (pending >= 1000) { send('ping', { d: Math.round(pending) }, beacon); pending = 0; }
+    if (pending >= 1000 && curUrl && !curExcluded) {
+      measureScroll();
+      send('ping', { d: Math.round(pending), s: maxScroll, u: curUrl, hp: curHash || undefined }, beacon);
+      pending = 0;
+    }
   }
   d.addEventListener('visibilitychange', function () {
     if (d.visibilityState === 'visible') visibleSince = Date.now();
@@ -127,22 +178,30 @@
     return loc.href;
   }
   function pageview() {
-    var page = loc.pathname + loc.search;
+    var page = loc.pathname + loc.search + hashPath();
     if (page === lastPage) return;
     if (lastPage !== null) flushTime(false);
     lastPage = page;
     pings = 0;
+    pending = 0;
+    maxScroll = 0;
+    curUrl = cleanUrl(loc.href);
+    curHash = hashPath();
+    curExcluded = excluded();
     installRazorpayHook();
     send('pageview', firstView ? { r: d.referrer, u: cleanUrl(landingUrl()) } : { r: '' });
     firstView = false;
+    setTimeout(measureScroll, 500);
+    if (auto404 && /\b404\b|not found/i.test(d.title || '')) goal('404', { path: loc.pathname + hashPath() });
   }
   var hist = w.history;
-  if (hist && hist.pushState) {
+  if (!manual && hist && hist.pushState) {
     ['pushState', 'replaceState'].forEach(function (fn) {
       var orig = hist[fn];
       hist[fn] = function () { var r = orig.apply(this, arguments); setTimeout(pageview, 0); return r; };
     });
     w.addEventListener('popstate', pageview);
+    if (hashMode) w.addEventListener('hashchange', pageview);
   }
 
   // ---- goals and outbound links
@@ -305,6 +364,7 @@
   d.addEventListener('pointerdown', onPress, true);
   d.addEventListener('keydown', function (e) { if (e.key === 'Enter') onPress(e); }, true);
 
+  var DOWNLOAD = /\.(pdf|zip|rar|7z|gz|tgz|tar|dmg|pkg|exe|msi|apk|aab|ipa|deb|rpm|csv|xlsx?|docx?|pptx?|odt|ods|txt|rtf|epub|mobi|mp3|wav|flac|mp4|mov|avi|mkv|webm|iso|img)$/i;
   function onClick(e) {
     var el = e.target && e.target.closest ? e.target : null;
     if (!el) return;
@@ -322,7 +382,10 @@
       tagCheckoutLink(a);
       try {
         var u = new URL(a.href, loc.href);
-        if (/^https?:$/.test(u.protocol) && u.hostname !== loc.hostname && !(domain && u.hostname.slice(-domain.length) === domain)) {
+        if (!/^https?:$/.test(u.protocol)) return;
+        if (trackDownloads && (a.hasAttribute('download') || DOWNLOAD.test(u.pathname))) {
+          goal('File download', { file: u.origin + u.pathname });
+        } else if (trackOutbound && u.hostname !== loc.hostname && !(domain && u.hostname.slice(-domain.length) === domain)) {
           send('outbound', { n: u.origin + u.pathname }, true);
         }
       } catch (err) {}
@@ -332,10 +395,16 @@
   d.addEventListener('auxclick', onClick, true);
 
   // ---- public API
-  function api(cmd, a, b) {
-    if (cmd === 'goal' || cmd === 'track') goal(a, b);
+  function api(cmd, a, b, c) {
+    if (cmd === 'goal' || cmd === 'track' || cmd === 'event') goal(a, b);
     else if (cmd === 'identify' && a) send('identify', { p: { user_id: a.user_id || a.id, email: a.email, name: a.name, phone: a.phone } });
     else if (cmd === 'pageview') { lastPage = null; pageview(); }
+    else if (cmd === '404') goal('404', { path: loc.pathname + hashPath() });
+    // gitracker('revenue', 49900, 'INR', { id: 'order_123' }): amount in the smallest unit (paise, cents).
+    else if (cmd === 'revenue' && typeof a === 'number') {
+      var o = c || {};
+      send('revenue', { n: String(b || ''), p: { amount: Math.round(a), id: o.id, email: o.email, name: o.name } }, true);
+    }
   }
   // For server-side orders: send these to your backend and put them in the order's notes.
   api.attribution = attribution;
@@ -343,6 +412,6 @@
   api.checkoutUrl = checkoutUrl;
   w.gitracker = api;
 
-  pageview();
+  if (!manual) pageview();
   for (var q = 0; q < queued.length; q++) api.apply(null, queued[q]);
 })();

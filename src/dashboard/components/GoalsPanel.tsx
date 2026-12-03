@@ -362,6 +362,11 @@ function Journey({ search }: { search: string }) {
                       <div>
                         <div>{r.source}</div>
                         {(r.utm_campaign || r.ref) && <div className="text-xs text-stone-500">{r.utm_campaign || r.ref}</div>}
+                        {r.verified === false && (
+                          <div className="text-xs text-amber-700" title="Reported by the page with gitracker('revenue', …), not confirmed by a payment provider">
+                            unverified
+                          </div>
+                        )}
                         {r.matched_by && r.matched_by !== 'metadata' && (
                           <div className="text-xs text-stone-400" title="How this payment was linked to the visitor">
                             matched by {MATCH_LABELS[r.matched_by] ?? r.matched_by}
