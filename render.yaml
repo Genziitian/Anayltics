@@ -29,6 +29,13 @@ services:
         value: "10"
       - key: RAZORPAY_SYNC_MINUTES
         value: "60"
+      # Alerts and reports by email (Resend). Set these two in the Render dashboard.
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: PUBLIC_URL
+        value: https://analytics.genziitian.in
 
 databases:
   - name: gi-tracker-db

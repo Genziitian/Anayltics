@@ -5,7 +5,9 @@ import { clearSession, endAllSessions, handleLogin, me, publicOrigin, requireAut
 import { handleEvent } from './collect';
 import { crawlStats, handleCrawlApi } from './crawls';
 import { handleDodoWebhook } from './dodo';
+import { alertLog, createChannel, deleteChannel, listChannels, listRules, publicChannel, rememberOrigin, RULES, send, updateChannel, updateRule } from './alerts';
 import { createMonitor, deleteMonitor, errorDetail, errorList, monitorChecks, runCheck, applyCheck, setResolved, updateMonitor, uptimeSummary, vitalsStats, type MonitorRow } from './health';
+import { bus } from './bus';
 import { db } from './db';
 import { config, forgetSite, type AppEnv, type Site } from './env';
 import { randomId } from './lib/crypto';
@@ -13,6 +15,8 @@ import { handleGoalApi, handlePaymentApi, rematchPayments } from './payments';
 import { handleRazorpayWebhook, RazorpayApiError, syncRazorpay } from './razorpay';
 import { clientIp, geoOf, pickClientIp } from './lib/net';
 import { toCsv } from './lib/csv';
+import { listSubscriptions, sendPreview, subscribe, unsubscribe, type Frequency } from './reports';
+import { emailConfigured } from './lib/email';
 import { breakdown, customers, eventDetail, funnel, makeCtx, ONLINE_EVENTS, ONLINE_MS, overview, realtime, retention, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
 
 const app = new Hono<AppEnv>();
@@ -295,7 +299,7 @@ app.delete('/api/sites/:id', async (c) => {
   await db.batch(
     [db.prepare('DELETE FROM monitor_checks WHERE monitor_id IN (SELECT id FROM monitors WHERE site_id = ?)').bind(id)]
       .concat(
-        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors'].map((t) =>
+        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors', 'alert_channels', 'alert_rules', 'alert_log', 'report_subscriptions'].map((t) =>
           db.prepare(`DELETE FROM ${t} WHERE site_id = ?`).bind(id),
         ),
       )
@@ -379,8 +383,80 @@ app.post('/api/sites/:id/monitors/:mid/check', async (c) => {
   const m = await db.prepare('SELECT * FROM monitors WHERE site_id = ? AND id = ?').bind(c.get('site').id, c.req.param('mid')).first<MonitorRow>();
   if (!m) return c.json({ error: 'not found' }, 404);
   const result = await runCheck(m);
-  await applyCheck(db, m, result);
+  const next = await applyCheck(db, m, result);
+  if (next.event) bus.emit(next.event, { site: c.get('site'), monitor: { ...m, status: next.status }, cause: result.error, downForMs: next.downForMs });
   return c.json(result);
+});
+
+// ---------- alerts and email reports
+
+app.get('/api/sites/:id/alerts', async (c) => {
+  const site = c.get('site');
+  rememberOrigin(publicOrigin(c));
+  const [channels, rules, log, reports] = await Promise.all([listChannels(db, site), listRules(db, site), alertLog(db, site), listSubscriptions(db, site)]);
+  return c.json({
+    email_configured: emailConfigured(),
+    channels: channels.map(publicChannel),
+    rules: rules.map((r) => ({ ...r, label: RULES[r.kind].label, about: RULES[r.kind].about, has_threshold: RULES[r.kind].threshold !== null })),
+    log,
+    reports,
+  });
+});
+app.post('/api/sites/:id/alerts/channels', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const n = (await listChannels(db, c.get('site'))).length;
+  if (n >= 20) return c.json({ error: 'Up to 20 channels per site' }, 400);
+  try {
+    return c.json(publicChannel(await createChannel(db, c.get('site'), b)));
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+app.patch('/api/sites/:id/alerts/channels/:cid', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const ch = await updateChannel(db, c.get('site'), c.req.param('cid'), b);
+  return ch ? c.json(publicChannel(ch)) : c.json({ error: 'not found' }, 404);
+});
+app.delete('/api/sites/:id/alerts/channels/:cid', async (c) => {
+  await deleteChannel(db, c.get('site'), c.req.param('cid'));
+  return c.json({ ok: true });
+});
+app.post('/api/sites/:id/alerts/channels/:cid/test', async (c) => {
+  const site = c.get('site');
+  rememberOrigin(publicOrigin(c));
+  const ch = (await listChannels(db, site)).find((x) => x.id === c.req.param('cid'));
+  if (!ch) return c.json({ error: 'not found' }, 404);
+  const [r] = await send(db, site, 'test', { title: `Test alert from GI Tracker`, text: `Alerts for ${site.domain} will arrive here.`, path: `/site/${site.id}/settings` }, [ch]);
+  return c.json(r);
+});
+app.patch('/api/sites/:id/alerts/rules/:kind', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  try {
+    const r = await updateRule(db, c.get('site'), c.req.param('kind'), b);
+    return r ? c.json(r) : c.json({ error: 'not found' }, 404);
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+app.post('/api/sites/:id/reports', async (c) => {
+  const b = await c.req.json<{ email?: string; frequency?: string }>().catch(() => ({}) as { email?: string; frequency?: string });
+  try {
+    await subscribe(db, c.get('site'), b.email, b.frequency);
+    return c.json({ ok: true });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+app.delete('/api/sites/:id/reports', async (c) => {
+  await unsubscribe(db, c.get('site'), c.req.query('email') ?? '', c.req.query('frequency') ?? '');
+  return c.json({ ok: true });
+});
+app.post('/api/sites/:id/reports/preview', async (c) => {
+  const b = await c.req.json<{ email?: string; frequency?: string }>().catch(() => ({}) as { email?: string; frequency?: string });
+  if (!emailConfigured()) return c.json({ error: 'Email needs RESEND_API_KEY and EMAIL_FROM in the server settings first.' }, 400);
+  if (!b.email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.email)) return c.json({ error: 'Enter an email address' }, 400);
+  const r = await sendPreview(db, c.get('site'), b.email, b.frequency === 'monthly' ? 'monthly' : ('weekly' as Frequency));
+  return r.ok ? c.json({ ok: true }) : c.json({ error: r.error }, 502);
 });
 
 // One custom event: completions over time and its properties (?name=signup).

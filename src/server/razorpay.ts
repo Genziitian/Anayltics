@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { bus } from './bus';
 import { db, type Db } from './db';
 import { config, getSite, type AppEnv, type Site } from './env';
 import { verifyRazorpaySignature } from './lib/crypto';
@@ -114,6 +115,7 @@ export async function handleRazorpayWebhook(c: Context<AppEnv>) {
 
   const body = await c.req.text();
   if (!(await verifyRazorpaySignature(site.razorpay_webhook_secret, body, c.req.header('x-razorpay-signature')))) {
+    bus.emit('webhookFailed', { site, provider: 'Razorpay', reason: "the signature didn't match, so the webhook secret in Razorpay and in GI Tracker differ" });
     return c.json({ error: 'invalid signature' }, 401);
   }
 
@@ -202,7 +204,10 @@ export function startRazorpaySyncLoop() {
     for (const site of sites.results) {
       try {
         const r = await syncRazorpay(db, site, Date.now() - 48 * 3_600_000);
-        if (r.imported) console.log(`razorpay sync ${site.domain}: imported ${r.imported} missed payment(s)`);
+        if (r.imported) {
+          console.log(`razorpay sync ${site.domain}: imported ${r.imported} missed payment(s)`);
+          bus.emit('webhookMissed', { site, provider: 'Razorpay', count: r.imported });
+        }
       } catch (e) {
         console.warn(`razorpay sync ${site.domain} failed: ${(e as Error).message}`);
       }

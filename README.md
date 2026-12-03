@@ -26,6 +26,12 @@ instead of Cloudflare, with Razorpay as the built-in payment integration.
   pages, and which pages (Settings → AI crawlers has the snippet for your site's server)
 - **Visitor profiles:** where someone came from, every page and action by day, what they spent
 - **All websites at a glance,** with sparklines; light and dark mode
+- **Site health:** web vitals (LCP, INP, CLS at the 75th percentile), JavaScript errors grouped across deploys, uptime
+  monitors with a public status page
+- **Alerts** to email, Slack, Discord, Telegram or a signed webhook: every payment (with the source that brought the
+  buyer), refunds, traffic spikes and drops, downtime, new errors, and payment webhooks that fail
+  (Settings → Alerts & reports)
+- **Weekly and monthly email reports** with the numbers against the period before, top sources, pages and campaigns
 - **Public read-only dashboards,** per site, if you want to share your numbers (Settings → Sharing)
 
 ## How payments are matched to visitors

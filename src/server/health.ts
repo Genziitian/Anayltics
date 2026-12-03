@@ -3,8 +3,8 @@
  * Status changes and new errors are published on `health` for alerts (alerts.ts).
  */
 import { createHash } from 'node:crypto';
-import { EventEmitter } from 'node:events';
 import { METRICS, type Metric } from '../shared/vitals';
+import { bus } from './bus';
 import { db as defaultDb, type Db } from './db';
 import type { Site } from './env';
 import { randomId } from './lib/crypto';
@@ -40,9 +40,8 @@ export interface ErrorGroup {
   source: string | null;
 }
 
-/** monitorDown / monitorUp: { site, monitor, cause?, downForMs? }; newError: { site, group, reopened } */
-export const health = new EventEmitter();
-health.setMaxListeners(20);
+/** Status changes and new errors go out on the shared bus (see bus.ts). */
+export const health = bus;
 
 // ---------- web vitals
 

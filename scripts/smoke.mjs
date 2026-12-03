@@ -1,7 +1,9 @@
 // End-to-end smoke test against a running GI Tracker (default http://localhost:8787).
-//   Terminal 1: RAZORPAY_API_BASE=http://localhost:8799 FX_API_BASE=http://localhost:8799/fx npm run dev:api
+//   Terminal 1: RAZORPAY_API_BASE=http://localhost:8799 FX_API_BASE=http://localhost:8799/fx \
+//               EMAIL_API_BASE=http://localhost:8799/email RESEND_API_KEY=re_smoke EMAIL_FROM='GI <gi@smoke.test>' npm run dev:api
 //   Terminal 2: npm run smoke          (signs in with ADMIN_EMAIL / ADMIN_PASSWORD from .env)
-// It starts a fake Razorpay API and a fake exchange-rate API (1 USD = 90 INR) on :8799.
+// It starts a fake Razorpay API, a fake exchange-rate API (1 USD = 90 INR), a fake email API (Resend) and a webhook
+// receiver for alerts on :8799.
 import crypto from 'node:crypto';
 import http from 'node:http';
 
@@ -238,7 +240,16 @@ assert((await rzp('payment.failed', { payment: { entity: payment('pay_Failed0000
 
 // ---- Import with API keys, against a fake Razorpay API
 const imported = payment('pay_Imported0001', { notes: { gi_visitor_id: vid }, created_at: Math.floor(Date.now() / 1000) - 3600 });
-const fake = http.createServer((req, res) => {
+const emails = [];
+const hooks = [];
+const fake = http.createServer(async (req, res) => {
+  if (req.url === '/email/emails' || req.url === '/hook') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    if (req.url === '/hook') hooks.push({ headers: req.headers, body, json: JSON.parse(body) });
+    else emails.push({ auth: req.headers.authorization, ...JSON.parse(body) });
+    return res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":"em_1"}');
+  }
   if (req.url.startsWith('/fx/')) return res.end(JSON.stringify({ amount: 1, base: 'USD', rates: { INR: 90 } }));
   const ok = req.headers.authorization === 'Basic ' + Buffer.from('rzp_test_smoke:sekret').toString('base64');
   res.setHeader('content-type', 'application/json');
@@ -313,7 +324,6 @@ const prod = (await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.
 assert(prod.dodo_product_ids === 'pdt_other', 'product ids cleaned');
 assert((await dodo('payment.succeeded', usd('pay_DodoOther01'))).body.result === 'ignored: another product', "another product's payment is ignored");
 await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ dodo_product_ids: '' }) });
-fake.close();
 
 for (const p of ['today', 'yesterday', '24h', '48h', '7d', '30d', '90d', '12m', 'all']) {
   const res = await call(`/api/sites/${site.id}/overview?period=${p}`);
@@ -396,7 +406,75 @@ await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ st
 const pubStatus = await (await fetch(`${BASE}/api/public/status/${site.id}`)).json();
 assert(pubStatus.monitors[0].name === 'Smoke home' && pubStatus.monitors[0].url === undefined && pubStatus.incidents[0].cause === undefined, 'public status page: names and history, no URLs or causes');
 assert((await fetch(`${BASE}/status/${site.id}`)).status === 200, '/status/… page');
+
+// ---- Phase C: alerts and email reports
+const settle = () => new Promise((ok) => setTimeout(ok, 700));
+let al = (await call(`/api/sites/${site.id}/alerts`)).body;
+assert(al.rules.find((r) => r.kind === 'payment').enabled && !al.rules.find((r) => r.kind === 'drop').enabled, 'alert rules start with sensible defaults');
+assert(al.email_configured, 'email set up (is the server running with EMAIL_API_BASE, RESEND_API_KEY and EMAIL_FROM?)');
+assert((await call(`/api/sites/${site.id}/alerts/channels`, { method: 'POST', body: JSON.stringify({ kind: 'slack', config: { url: 'https://example.com/x' } }) })).status === 400, 'a Slack channel needs a Slack webhook URL');
+const hookSecret = 'hooksecret123';
+const ch = (await call(`/api/sites/${site.id}/alerts/channels`, { method: 'POST', body: JSON.stringify({ kind: 'webhook', name: 'Ops', config: { url: 'http://localhost:8799/hook', secret: hookSecret } }) })).body;
+assert(ch.id && ch.config.secret === '••••••••', 'webhook channel added, secret hidden');
+const mail = (await call(`/api/sites/${site.id}/alerts/channels`, { method: 'POST', body: JSON.stringify({ kind: 'email', config: { to: 'owner@smoke.test' } }) })).body;
+assert(mail.id, 'email channel added');
+const test = await call(`/api/sites/${site.id}/alerts/channels/${ch.id}/test`, { method: 'POST' });
+assert(test.body.ok && hooks.at(-1).json.event === 'test', 'test alert delivered');
+const h0 = hooks.at(-1);
+assert(h0.headers['x-gi-signature'] === crypto.createHmac('sha256', hookSecret).update(h0.body).digest('hex'), 'webhook alerts are signed');
+
+hooks.length = 0;
+emails.length = 0;
+const av = fresh();
+await event(site.id, { t: 'pageview', u: 'https://smoke-test.in/?utm_campaign=alerts-test', r: 'https://www.youtube.com/', vid: av.v, sid: av.s });
+await rzp('payment.captured', { payment: { entity: payment('pay_Alert0000001', { amount: 129900, notes: { gi_visitor_id: av.v, gi_session_id: av.s }, email: 'meera@x.in' }) } });
+await settle();
+const payHook = hooks.find((h) => h.json.event === 'payment');
+assert(payHook && /Payment received: ₹1,299/.test(payHook.json.title) && /YouTube/.test(payHook.json.text) && /alerts-test/.test(payHook.json.text), `payment alert with source and campaign: "${payHook?.json.title} / ${payHook?.json.text}"`);
+assert(emails.some((e) => e.auth === 'Bearer re_smoke' && /Payment received/.test(e.subject) && e.to.includes('owner@smoke.test')), 'payment alert emailed');
+await rzp('payment.captured', { payment: { entity: payment('pay_Alert0000001', { amount: 129900 }) } }, { eventId: 'evt_other_id_1' });
+await settle();
+assert(hooks.filter((h) => h.json.event === 'payment').length === 1, 'the same payment arriving again does not alert twice');
+await call(`/api/sites/${site.id}/alerts/rules/payment`, { method: 'PATCH', body: JSON.stringify({ threshold: 2000 }) });
+await rzp('payment.captured', { payment: { entity: payment('pay_Alert0000002', { amount: 49900 }) } });
+await settle();
+assert(hooks.filter((h) => h.json.event === 'payment').length === 1, 'payments under the threshold do not alert');
+await rzp('payment.captured', { payment: { entity: payment('pay_Alert0000003') } }, { sign: false });
+await settle();
+assert(hooks.some((h) => h.json.event === 'webhook' && /Razorpay webhook rejected/.test(h.json.title)), 'rejected webhook alerts');
+await rzp('payment.captured', { payment: { entity: payment('pay_Alert0000004') } }, { sign: false });
+await settle();
+assert(hooks.filter((h) => h.json.event === 'webhook').length === 1, 'cooldown: a second rejection does not alert again');
+await event(site.id, { t: 'error', u: 'https://smoke-test.in/checkout', n: 'ReferenceError: Razorpay is not defined', p: { stack: 'ReferenceError\n    at pay (https://smoke-test.in/assets/app.js:3:1)' }, vid: av.v, sid: av.s });
+await settle();
+assert(hooks.some((h) => h.json.event === 'error' && /Razorpay is not defined/.test(h.json.text)), 'new JavaScript error alerts');
+upStatus = 500;
+await checkNow();
+await checkNow();
+await settle();
+assert(hooks.some((h) => h.json.event === 'down' && /Smoke home is down/.test(h.json.title) && /HTTP 500/.test(h.json.text)), 'downtime alerts with the cause');
+upStatus = 200;
+await checkNow();
+await settle();
+assert(hooks.some((h) => h.json.event === 'down' && /back up/.test(h.json.title)), 'recovery alerts');
+al = (await call(`/api/sites/${site.id}/alerts`)).body;
+assert(al.log.length >= 5 && al.log.every((l) => l.delivered.every((d) => d.ok)), `alert history logged (${al.log.length})`);
+await call(`/api/sites/${site.id}/alerts/channels/${ch.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: false }) });
+hooks.length = 0;
+await event(site.id, { t: 'error', u: 'https://smoke-test.in/checkout', n: 'TypeError: another one', p: { stack: 'TypeError\n    at x (https://smoke-test.in/assets/app.js:9:1)' }, vid: av.v, sid: av.s });
+await settle();
+assert(hooks.length === 0, 'a switched-off channel gets nothing');
+
+assert((await call(`/api/sites/${site.id}/reports`, { method: 'POST', body: JSON.stringify({ email: 'nope', frequency: 'weekly' }) })).status === 400, 'report subscription needs an email');
+await call(`/api/sites/${site.id}/reports`, { method: 'POST', body: JSON.stringify({ email: 'Owner@Smoke.test', frequency: 'weekly' }) });
+assert((await call(`/api/sites/${site.id}/alerts`)).body.reports[0].email === 'owner@smoke.test', 'weekly report subscription');
+emails.length = 0;
+const pre = await call(`/api/sites/${site.id}/reports/preview`, { method: 'POST', body: JSON.stringify({ email: 'owner@smoke.test', frequency: 'monthly' }) });
+assert(pre.status === 200 && /\[Preview\] smoke-test\.in: \w+ \d{4}$/.test(emails[0]?.subject) && /Visitors/.test(emails[0].html) && /Revenue: /.test(emails[0].text), `report preview emailed: "${emails[0]?.subject}"`);
+await call(`/api/sites/${site.id}/reports?email=owner@smoke.test&frequency=weekly`, { method: 'DELETE' });
+assert((await call(`/api/sites/${site.id}/alerts`)).body.reports.length === 0, 'unsubscribed');
 target.close();
+fake.close();
 
 // ---- Features merged from Open Analytics
 const who = (await call('/api/auth/me')).body;

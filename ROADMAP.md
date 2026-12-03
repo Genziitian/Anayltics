@@ -44,7 +44,7 @@ Alerts and weekly/monthly reports, REST API and CSV export, mobile SDKs, and a c
 Each phase ships on its own with tests, the same way as so far (unit tests, end-to-end checks, a Chrome check),
 and deploys to Render on push. Estimates are working days for the build, with tests.
 
-### Phase A: measure more (about 5 days)
+### Phase A: measure more ✅ shipped
 - Tracker modules, each switchable with a `data-` attribute:
   - scroll depth and time on each page
   - file downloads (auto event "File download") and 404 pages (auto event "404")
@@ -60,7 +60,7 @@ and deploys to Render on push. Estimates are working days for the build, with te
   the crawler panel.
 - CSV export of every panel.
 
-### Phase B: site health (about 7 days)
+### Phase B: site health ✅ shipped
 - Web vitals: the tracker reports LCP, INP and CLS (using `PerformanceObserver`, no library) from a sample of
   visits. The dashboard shows the 75th percentile with good / needs-improvement / poor shares, by page and device.
 - Error tracking: `window.onerror` and unhandled rejections, grouped by message and stack. Each group shows count,
@@ -70,7 +70,7 @@ and deploys to Render on push. Estimates are working days for the build, with te
   `/status/<site>`, also embeddable.
 - Retention for the new tables (vitals and errors 90 days by default), so Postgres stays small.
 
-### Phase C: alerts and reports (about 5 days)
+### Phase C: alerts and reports ✅ shipped
 - Alert rules per site:
   - traffic spike or drop against the usual for that hour
   - site down or back up

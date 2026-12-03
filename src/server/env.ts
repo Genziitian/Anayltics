@@ -22,6 +22,13 @@ export const config = {
   razorpaySyncMinutes: Number(process.env.RAZORPAY_SYNC_MINUTES ?? 60),
   /** Only changed by the smoke test, which runs a fake Razorpay API. */
   razorpayApiBase: process.env.RAZORPAY_API_BASE ?? 'https://api.razorpay.com/v1',
+  /** Email (alerts and reports) through Resend: an API key and a sender on a domain verified in Resend. */
+  resendKey: process.env.RESEND_API_KEY ?? '',
+  emailFrom: process.env.EMAIL_FROM ?? '',
+  /** Only changed by the smoke test, which runs a fake email API. */
+  emailApiBase: process.env.EMAIL_API_BASE ?? 'https://api.resend.com',
+  /** The dashboard's address, for links in alerts and emails. Learned from the first sign-in when unset. */
+  publicUrl: (process.env.PUBLIC_URL ?? (process.env.DOMAIN ? `https://${process.env.DOMAIN}` : '')).replace(/\/$/, ''),
   /** Exchange rates for payments in another currency. Only changed by the smoke test. */
   fxApiBase: process.env.FX_API_BASE ?? 'https://api.frankfurter.dev/v1',
 };

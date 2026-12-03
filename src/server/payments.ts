@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import { db, type Db } from './db';
 import type { AppEnv, Site } from './env';
+import { bus } from './bus';
 import { convertMinor } from './lib/fx';
 import { cleanProps } from './lib/props';
 
@@ -209,7 +210,8 @@ export async function recordPayment(db: Db, site: Site, p: PaymentInput) {
            order_id = COALESCE(payments.order_id, EXCLUDED.order_id),
            subscription_id = COALESCE(payments.subscription_id, EXCLUDED.subscription_id),
            customer_id = COALESCE(payments.customer_id, EXCLUDED.customer_id),
-           renewal = GREATEST(payments.renewal, EXCLUDED.renewal)`,
+           renewal = GREATEST(payments.renewal, EXCLUDED.renewal)
+         RETURNING (xmax = 0) AS inserted`,
       )
       .bind(
         site.id,
@@ -247,7 +249,14 @@ export async function recordPayment(db: Db, site: Site, p: PaymentInput) {
         .bind(p.email ?? null, p.name ?? null, phone, site.id, visitorId),
     );
   }
-  await db.batch(stmts);
+  const [stored] = await db.batch(stmts);
+  // Announce a payment once, the first time it's stored (not when a later webhook fills in details).
+  if ((stored.results[0] as { inserted?: boolean } | undefined)?.inserted) {
+    bus.emit(p.kind === 'refund' ? 'refund' : 'payment', {
+      site,
+      payment: { id: p.id, amount, currency: site.currency, provider: p.provider, method: p.method ?? null, visitorId, sessionId, renewal, verified: p.verified ?? true, name: p.name ?? null, email: p.email ?? null, orig: foreign ? { amount: p.amount, currency } : null },
+    });
+  }
   return { visitorId, sessionId };
 }
 
@@ -283,11 +292,11 @@ export async function recordRefund(
         ? Math.round((amount * original.amount) / original.orig_amount)
         : await convertMinor(db, amount, refundCurrency, site.currency, r.ts);
   }
-  await db
+  const inserted = await db
     .prepare(
       `INSERT INTO payments (site_id, id, provider, ts, amount, kind, currency, visitor_id, session_id, customer_id, email, phone, name,
          orig_amount, orig_currency)
-       VALUES (?, ?, ?, ?, ?, 'refund', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+       VALUES (?, ?, ?, ?, ?, 'refund', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id`,
     )
     .bind(
       site.id,
@@ -306,6 +315,12 @@ export async function recordRefund(
       orig?.currency ?? null,
     )
     .run();
+  if (inserted.changes) {
+    bus.emit('refund', {
+      site,
+      payment: { id: r.id, amount: -amount, currency: site.currency, provider: r.provider, method: null, visitorId: original?.visitor_id ?? null, sessionId: original?.session_id ?? null, renewal: false, verified: true, name: original?.name ?? null, email: original?.email ?? null, orig },
+    });
+  }
 }
 
 /** Try again to link payments that have no visitor yet (e.g. ones imported before the script was installed). */

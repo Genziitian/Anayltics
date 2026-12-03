@@ -4,6 +4,7 @@
  * site's currency at the payment day's rate (lib/fx.ts).
  */
 import type { Context } from 'hono';
+import { bus } from './bus';
 import { db, type Db } from './db';
 import { getSite, type AppEnv, type Site } from './env';
 import { verifyStandardWebhook } from './lib/crypto';
@@ -93,7 +94,10 @@ export async function handleDodoWebhook(c: Context<AppEnv>) {
     { id, timestamp: c.req.header('webhook-timestamp') ?? null, signature: c.req.header('webhook-signature') ?? null },
     body,
   );
-  if (!ok) return c.json({ error: 'invalid signature' }, 401);
+  if (!ok) {
+    bus.emit('webhookFailed', { site, provider: 'Dodo Payments', reason: "the signature didn't match, so the signing secret in Dodo and in GI Tracker differ" });
+    return c.json({ error: 'invalid signature' }, 401);
+  }
 
   if (id) {
     const seen = await db.prepare("SELECT 1 FROM webhook_events WHERE site_id = ? AND provider = 'dodo' AND event_id = ?").bind(site.id, id).first();

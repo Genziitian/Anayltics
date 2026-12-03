@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { navigate } from '../App';
+import { AlertsPanel } from '../components/AlertsPanel';
 import { CodeBlock, CopyButton, CopyField } from '../components/CodeBlock';
 import { CloseIcon, Favicon } from '../components/Icons';
 import { Modal } from '../components/Modal';
@@ -64,7 +65,7 @@ function Step({ n, title, children }: { n: number; title: ReactNode; children?: 
   );
 }
 
-type Tab = 'general' | 'install' | 'goals' | 'crawlers' | 'payments' | 'links' | 'sharing' | 'export' | 'security' | 'delete';
+type Tab = 'general' | 'install' | 'goals' | 'crawlers' | 'payments' | 'links' | 'alerts' | 'sharing' | 'export' | 'security' | 'delete';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'install', label: 'Install' },
@@ -72,6 +73,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'crawlers', label: 'AI crawlers' },
   { id: 'payments', label: 'Payments' },
   { id: 'links', label: 'Campaign links' },
+  { id: 'alerts', label: 'Alerts & reports' },
   { id: 'sharing', label: 'Sharing' },
   { id: 'export', label: 'Export data' },
   { id: 'security', label: 'Sign-in security' },
@@ -272,6 +274,8 @@ window.gitracker('identify', { email: user.email, phone: user.phone, name: user.
                   </div>
                 )}
               </Section>
+            ) : tab === 'alerts' ? (
+              <AlertsPanel site={site} toast={(text, error) => setToast({ text, error })} />
             ) : tab === 'export' ? (
               <ExportData site={site} />
             ) : tab === 'security' ? (

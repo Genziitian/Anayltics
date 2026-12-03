@@ -12,6 +12,8 @@ import { csvCell, toCsv } from '../src/server/lib/csv';
 import { pagePath } from '../src/server/collect';
 import { errorFingerprint, runCheck } from '../src/server/health';
 import { rating } from '../src/shared/vitals';
+import { publicChannel } from '../src/server/alerts';
+import { lastDue, reportPeriod } from '../src/server/reports';
 import { bucketLabels, resolveRange, startOfDay, tzOffset } from '../src/server/lib/time';
 import { isBot, parseUA } from '../src/server/lib/ua';
 import { normalizePhone } from '../src/server/payments';
@@ -256,5 +258,49 @@ describe('site health', () => {
     expect(await runCheck({ ...m, keyword: 'Pricing' }, res(200, '<a>Pricing</a>'))).toMatchObject({ ok: true });
     const hang = ((_u: string, init: { signal: AbortSignal }) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))) as unknown as typeof fetch;
     expect(await runCheck({ ...m, timeout_ms: 50 }, hang)).toMatchObject({ ok: false, error: 'Timed out after 0.05s' });
+  });
+});
+
+describe('email report schedule', () => {
+  const IST = 'Asia/Kolkata';
+  const iso = (t: number) => new Date(t).toISOString();
+  it('weekly is due Monday 09:00 in the site timezone, covering the previous Mon-Sun', () => {
+    // Wednesday 3 Dec 2026, 12:00 IST
+    const now = Date.parse('2026-12-03T06:30:00Z');
+    const due = lastDue('weekly', IST, now);
+    expect(iso(due)).toBe('2026-11-30T03:30:00.000Z'); // Mon 30 Nov 09:00 IST
+    const p = reportPeriod('weekly', IST, due);
+    expect(iso(p.from)).toBe('2026-11-22T18:30:00.000Z'); // Mon 23 Nov 00:00 IST
+    expect(iso(p.to)).toBe('2026-11-29T18:30:00.000Z'); // Mon 30 Nov 00:00 IST
+    expect(p.label).toContain('23 Nov');
+    expect(p.label).toContain('29 Nov');
+  });
+  it('before 09:00 on Monday the previous Monday is still the latest', () => {
+    const now = Date.parse('2026-11-30T03:00:00Z'); // Mon 08:30 IST
+    expect(iso(lastDue('weekly', IST, now))).toBe('2026-11-23T03:30:00.000Z');
+  });
+  it('monthly is due on the 1st at 09:00, covering the previous month', () => {
+    const now = Date.parse('2026-12-03T06:30:00Z');
+    const due = lastDue('monthly', IST, now);
+    expect(iso(due)).toBe('2026-12-01T03:30:00.000Z');
+    const p = reportPeriod('monthly', IST, due);
+    expect(iso(p.from)).toBe('2026-10-31T18:30:00.000Z');
+    expect(iso(p.to)).toBe('2026-11-30T18:30:00.000Z');
+    expect(p.label).toBe('November 2026');
+    // Early on the 1st: last month's send is the latest; January rolls back to December.
+    expect(iso(lastDue('monthly', 'UTC', Date.parse('2027-01-01T05:00:00Z')))).toBe('2026-12-01T09:00:00.000Z');
+  });
+});
+
+describe('alert channels', () => {
+  const base = { id: 'c1', site_id: 's', name: 'x', enabled: true, last_sent_at: null, last_error: null, created_at: 0 };
+  it('never sends webhook URLs or tokens back to the browser', () => {
+    const slack = publicChannel({ ...base, kind: 'slack', config: { url: 'https://hooks.slack.com/services/T000/B000/abcdefSECRET1234' } });
+    expect(slack.config.url).toBe('https://hooks.slack.com/…1234');
+    expect(slack.config.url).not.toContain('SECRET');
+    const tg = publicChannel({ ...base, kind: 'telegram', config: { token: '123:abc', chat_id: '42' } });
+    expect(tg.config).toEqual({ token: '••••••••', chat_id: '42' });
+    const email = publicChannel({ ...base, kind: 'email', config: { to: 'a@b.co' } });
+    expect(email.config.to).toBe('a@b.co');
   });
 });

@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CRAWL_RETENTION_MS } from './crawls';
 import { db } from './db';
+import { startAlerts, startTrafficChecks } from './alerts';
 import { startUptimeLoop } from './health';
+import { startReports } from './reports';
 import { config, getSite } from './env';
 import app from './index';
 import { loadGeoDb } from './lib/net';
@@ -59,6 +61,9 @@ await migrate();
 await loadGeoDb();
 startRazorpaySyncLoop();
 startUptimeLoop(db, (id) => getSite(db, id)).catch((e) => console.warn('uptime monitors not started:', (e as Error).message));
+startAlerts(db);
+startTrafficChecks(db).catch((e) => console.warn('traffic alerts not started:', (e as Error).message));
+startReports(db, (id) => getSite(db, id));
 
 // Webhook ids only need to be remembered while Razorpay may still retry; sign-in records for 30 days.
 const cleanup = () =>
@@ -73,6 +78,7 @@ const cleanup = () =>
       db.prepare('DELETE FROM vitals WHERE ts < ?').bind(Date.now() - 90 * 86_400_000),
       db.prepare('DELETE FROM errors WHERE ts < ?').bind(Date.now() - 90 * 86_400_000),
       db.prepare('DELETE FROM monitor_checks WHERE ts < ?').bind(Date.now() - 90 * 86_400_000),
+      db.prepare('DELETE FROM alert_log WHERE ts < ?').bind(Date.now() - 90 * 86_400_000),
     ])
     .catch((e) => console.warn('cleanup failed:', (e as Error).message));
 setInterval(cleanup, 6 * 3_600_000).unref();
