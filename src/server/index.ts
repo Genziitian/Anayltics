@@ -5,6 +5,7 @@ import { clearSession, endAllSessions, handleLogin, me, publicOrigin, requireAut
 import { handleEvent } from './collect';
 import { crawlStats, handleCrawlApi } from './crawls';
 import { handleDodoWebhook } from './dodo';
+import { deleteConnection, handleProviderWebhook, listConnections, saveConnection } from './connections';
 import { aiConfigured, AiError, ask, deleteConversation, getConversation, listConversations } from './ai';
 import { createKey, deleteKey, listKeys, requireKey, siteFor, type KeyEnv } from './apikeys';
 import { handleMcp } from './mcp';
@@ -90,6 +91,7 @@ app.use('/api/event', cors({ origin: '*', allowMethods: ['POST', 'OPTIONS'], max
 app.post('/api/event', handleEvent);
 app.post('/api/webhooks/razorpay/:siteId', handleRazorpayWebhook);
 app.post('/api/webhooks/dodo/:siteId', handleDodoWebhook);
+app.post('/api/webhooks/:provider/:siteId', (c) => handleProviderWebhook(c));
 app.post('/api/v1/payments', handlePaymentApi);
 app.post('/api/v1/goals', handleGoalApi);
 app.post('/api/v1/crawls', handleCrawlApi);
@@ -305,7 +307,7 @@ app.delete('/api/sites/:id', async (c) => {
   await db.batch(
     [db.prepare('DELETE FROM monitor_checks WHERE monitor_id IN (SELECT id FROM monitors WHERE site_id = ?)').bind(id)]
       .concat(
-        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors', 'alert_channels', 'alert_rules', 'alert_log', 'report_subscriptions', 'ai_conversations', 'api_keys'].map((t) =>
+        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors', 'alert_channels', 'alert_rules', 'alert_log', 'report_subscriptions', 'ai_conversations', 'api_keys', 'payment_connections'].map((t) =>
           db.prepare(`DELETE FROM ${t} WHERE site_id = ?`).bind(id),
         ),
       )
@@ -392,6 +394,23 @@ app.post('/api/sites/:id/monitors/:mid/check', async (c) => {
   const next = await applyCheck(db, m, result);
   if (next.event) bus.emit(next.event, { site: c.get('site'), monitor: { ...m, status: next.status }, cause: result.error, downForMs: next.downForMs });
   return c.json(result);
+});
+
+// ---------- other payment providers
+
+app.get('/api/sites/:id/providers', async (c) => c.json(await listConnections(db, c.get('site'))));
+app.put('/api/sites/:id/providers/:provider', async (c) => {
+  const b = await c.req.json<{ secret?: string; extra?: Record<string, unknown> }>().catch(() => ({}));
+  try {
+    await saveConnection(db, c.get('site'), c.req.param('provider'), b);
+    return c.json({ ok: true });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+app.delete('/api/sites/:id/providers/:provider', async (c) => {
+  await deleteConnection(db, c.get('site'), c.req.param('provider'));
+  return c.json({ ok: true });
 });
 
 // ---------- API keys, Ask AI

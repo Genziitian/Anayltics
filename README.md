@@ -188,6 +188,15 @@ In the dashboard, add the site, then open **Settings** for it:
 Settings also has a **"Copy AI prompt"** button. Paste the prompt into Claude Code, Cursor or a similar tool opened in
 your website's codebase, and it does steps 1, 3, user identification and goal tracking for you.
 
+## Payment providers
+
+Razorpay and Dodo Payments have their own settings tabs. Settings → Payments → **Stripe & more** connects Stripe,
+Cashfree, PhonePe, PayU, Lemon Squeezy, Paddle, Polar, Creem, Gumroad, Shopify, WooCommerce and RevenueCat (App Store
+and Google Play): each is a webhook to `/api/webhooks/<provider>/<site id>` with its signing secret. The tracker tags
+Stripe Payment Links, Lemon Squeezy checkouts, Gumroad product links and Shopify carts with the visitor automatically;
+for checkouts you create on your server, add `gitracker.visitorId()` as `gi_visitor_id` metadata (the panel says
+where for each provider). Payments without it still match by email or customer.
+
 ## Read API and MCP
 
 Create a key in Settings → API & AI (one website or all of them; read-only, shown once).

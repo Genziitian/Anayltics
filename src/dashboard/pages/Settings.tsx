@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { navigate } from '../App';
 import { AlertsPanel } from '../components/AlertsPanel';
 import { ApiPanel } from '../components/ApiPanel';
+import { ProvidersPanel } from '../components/ProvidersPanel';
 import { CodeBlock, CopyButton, CopyField } from '../components/CodeBlock';
 import { CloseIcon, Favicon } from '../components/Icons';
 import { Modal } from '../components/Modal';
@@ -250,6 +251,7 @@ window.gitracker('identify', { email: user.email, phone: user.phone, name: user.
                 set={set}
                 save={save}
                 onKeyRotated={(api_key) => setSite({ ...site, api_key })}
+                toast={(text, error) => setToast({ text, error })}
               />
             ) : tab === 'links' ? (
               <LinkBuilder domain={site.domain} />
@@ -489,7 +491,7 @@ function DeleteSite({ site }: { site: Site }) {
   );
 }
 
-type Provider = 'razorpay' | 'dodo' | 'api';
+type Provider = 'razorpay' | 'dodo' | 'more' | 'api';
 
 interface RevenueProps {
   site: Site;
@@ -498,6 +500,7 @@ interface RevenueProps {
   set: (patch: Partial<Site>) => void;
   save: (patch: Partial<Site>, msg?: string) => Promise<void>;
   onKeyRotated: (key: string) => void;
+  toast: (text: string, error?: boolean) => void;
 }
 
 /** Revenue attribution: Razorpay built in, anything else through the API. */
@@ -507,11 +510,12 @@ function Revenue(props: RevenueProps) {
   const tabs: { id: Provider; label: string; icon: ReactNode; connected?: boolean }[] = [
     { id: 'razorpay', label: 'Razorpay', icon: <Favicon domain="razorpay.com" size={18} />, connected: !!site.razorpay_webhook_secret },
     { id: 'dodo', label: 'Dodo Payments', icon: <Favicon domain="dodopayments.com" size={18} />, connected: !!site.dodo_webhook_secret },
-    { id: 'api', label: 'Other / API', icon: <span className="font-mono text-xs text-stone-500">{'{ }'}</span> },
+    { id: 'more', label: 'Stripe & more', icon: <Favicon domain="stripe.com" size={18} /> },
+    { id: 'api', label: 'Custom / API', icon: <span className="font-mono text-xs text-stone-500">{'{}'}</span> },
   ];
   return (
     <Section title="Payments" desc="Each payment is linked to the visitor who paid and to the source that brought them.">
-      <div className="mb-5 grid grid-cols-3 gap-2">
+      <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -528,6 +532,7 @@ function Revenue(props: RevenueProps) {
       </div>
       {provider === 'razorpay' && <RazorpaySetup {...props} />}
       {provider === 'dodo' && <DodoSetup {...props} />}
+      {provider === 'more' && <ProvidersPanel site={site} toast={props.toast} />}
       {provider === 'api' && <ApiSetup {...props} />}
     </Section>
   );

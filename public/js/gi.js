@@ -48,6 +48,7 @@
     w.gitracker = noop;
     w.gitracker.attribution = w.gitracker.razorpayNotes = function () { return {}; };
     w.gitracker.checkoutUrl = function (href) { return String(href); };
+    w.gitracker.visitorId = w.gitracker.sessionId = function () { return null; };
     return;
   }
 
@@ -398,16 +399,29 @@
     setTimeout(installRazorpayHook, 5000);
   }
 
-  // ---- Dodo Payments checkout links carry the visitor as metadata. They're tagged as soon as they appear on the
-  // page, not just on click, because other scripts may copy the href and navigate before our click handler runs.
-  // Sites that open checkout from JavaScript can call gitracker.checkoutUrl(url) to get the tagged address.
+  // ---- Checkout links carry the visitor, so the payment can be linked to the visit: Dodo Payments and Lemon Squeezy
+  // as metadata, Stripe Payment Links as client_reference_id, Gumroad as product-link parameters (Gumroad sends them
+  // back in its ping). They're tagged as soon as they appear on the page, not just on click, because other scripts
+  // may copy the href and navigate before our click handler runs. Sites that open checkout from JavaScript can call
+  // gitracker.checkoutUrl(url) to get the tagged address.
+  var CHECKOUT_HOSTS = ['dodopayments.com', 'buy.stripe.com', 'lemonsqueezy.com', 'gumroad.com'];
   function checkoutUrl(href) {
     try {
       var u = new URL(href, loc.href);
-      if (!/(^|\.)dodopayments\.com$/.test(u.hostname)) return String(href);
-      var att = attribution();
-      u.searchParams.set('metadata_gi_visitor_id', att.gi_visitor_id);
-      u.searchParams.set('metadata_gi_session_id', att.gi_session_id);
+      var h = u.hostname, att = attribution(), p = u.searchParams;
+      var is = function (dom) { return h === dom || h.slice(-dom.length - 1) === '.' + dom; };
+      if (is('dodopayments.com')) {
+        p.set('metadata_gi_visitor_id', att.gi_visitor_id);
+        p.set('metadata_gi_session_id', att.gi_session_id);
+      } else if (h === 'buy.stripe.com') {
+        p.set('client_reference_id', att.gi_visitor_id);
+      } else if (is('lemonsqueezy.com') && u.pathname.indexOf('/checkout') === 0) {
+        p.set('checkout[custom][gi_visitor_id]', att.gi_visitor_id);
+        p.set('checkout[custom][gi_session_id]', att.gi_session_id);
+      } else if (is('gumroad.com') && /\/l\//.test(u.pathname)) {
+        p.set('gi_visitor_id', att.gi_visitor_id);
+        p.set('gi_session_id', att.gi_session_id);
+      } else return String(href);
       return u.toString();
     } catch (e) {
       return String(href);
@@ -418,7 +432,7 @@
     if (a.href !== next) a.href = next;
   }
   function tagCheckoutLinks() {
-    var links = d.querySelectorAll('a[href*="dodopayments.com"]');
+    var links = d.querySelectorAll(CHECKOUT_HOSTS.map(function (h) { return 'a[href*="' + h + '"]'; }).join(','));
     for (var i = 0; i < links.length; i++) tagCheckoutLink(links[i]);
   }
   var tagQueued = false;
@@ -471,6 +485,19 @@
   d.addEventListener('click', onClick, true);
   d.addEventListener('auxclick', onClick, true);
 
+  // ---- Shopify: the visitor goes into the cart's attributes, which Shopify copies onto the order (note_attributes).
+  if (w.Shopify && w.Shopify.shop && w.fetch) {
+    try {
+      var att0 = attribution();
+      var key = 'gi_cart_' + att0.gi_session_id;
+      if (!sessionStorage.getItem(key)) {
+        fetch('/cart/update.js', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ attributes: att0 }), credentials: 'same-origin' })
+          .then(function () { sessionStorage.setItem(key, '1'); })
+          .catch(function () {});
+      }
+    } catch (e) {}
+  }
+
   // ---- public API
   function api(cmd, a, b, c) {
     if (cmd === 'goal' || cmd === 'track' || cmd === 'event') goal(a, b);
@@ -487,6 +514,8 @@
   api.attribution = attribution;
   api.razorpayNotes = attribution;
   api.checkoutUrl = checkoutUrl;
+  api.visitorId = function () { return attribution().gi_visitor_id; };
+  api.sessionId = function () { return attribution().gi_session_id; };
   w.gitracker = api;
 
   if (!manual) pageview();

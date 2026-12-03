@@ -542,6 +542,29 @@ const conv = (await call(`/api/sites/${site.id}/ask/${a1.body.conversation}`)).b
 assert(conv.messages.length === 4 && conv.messages[0].text === 'How many visitors today?', 'conversation shown as questions and answers');
 await call(`/api/keys/${keyRes.id}`, { method: 'DELETE' });
 assert((await v1('/sites')).status === 401, 'deleted key stops working');
+
+// ---- Phase E: other payment providers (Stripe end to end)
+const stripeSecret = 'whsec_' + crypto.randomBytes(16).toString('hex');
+assert((await call(`/api/sites/${site.id}/providers/stripe`, { method: 'PUT', body: JSON.stringify({ secret: stripeSecret }) })).status === 200, 'Stripe connected');
+const provs = (await call(`/api/sites/${site.id}/providers`)).body;
+assert(provs.length >= 12 && provs.find((x) => x.id === 'stripe').connected && !JSON.stringify(provs).includes(stripeSecret), 'providers listed; the secret never comes back');
+const sv = fresh();
+await event(site.id, { t: 'pageview', u: 'https://smoke-test.in/?utm_campaign=stripe-test', r: 'https://news.ycombinator.com/', vid: sv.v, sid: sv.s });
+const stripeHook = async (evt, sign = true) => {
+  const body = JSON.stringify(evt);
+  const t = Math.floor(Date.now() / 1000);
+  const sig = crypto.createHmac('sha256', sign ? stripeSecret : 'whsec_wrong').update(`${t}.${body}`).digest('hex');
+  const res = await fetch(`${BASE}/api/webhooks/stripe/${site.id}`, { method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': `t=${t},v1=${sig}` }, body });
+  return { status: res.status, body: await res.json() };
+};
+const checkoutEvt = { id: 'evt_1', type: 'checkout.session.completed', created: Math.floor(Date.now() / 1000), data: { object: { id: 'cs_smoke_1', object: 'checkout.session', payment_status: 'paid', amount_total: 2000, currency: 'usd', payment_intent: 'pi_smoke_1', client_reference_id: sv.v, customer_details: { email: 'stripe@buyer.com', name: 'Stripe Buyer' }, payment_method_types: ['card'] } } };
+assert((await stripeHook(checkoutEvt, false)).status === 401, 'Stripe webhook with a bad signature rejected');
+const sh = await stripeHook(checkoutEvt);
+assert(sh.status === 200 && sh.body.result === 'payment', 'Stripe checkout recorded');
+const stripePay = (await customer(site.id)).find((c) => c.id === 'pi_smoke_1');
+assert(stripePay && stripePay.visitor_id === sv.v && stripePay.matched_by === 'metadata' && stripePay.orig_currency === 'USD' && stripePay.amount === 180000 && stripePay.source === 'Hacker News', `Stripe payment linked to its visit and converted ($20 → ₹${stripePay?.amount / 100}, from ${stripePay?.source})`);
+await stripeHook({ id: 'evt_2', type: 'charge.refunded', created: Math.floor(Date.now() / 1000), data: { object: { id: 'ch_1', payment_intent: 'pi_smoke_1', currency: 'usd', amount_refunded: 2000, refunds: { data: [{ id: 're_1', amount: 2000, created: Math.floor(Date.now() / 1000) }] } } } });
+assert((await dodoPays(sv.v)).some((c) => c.id === 're_1' && c.amount === -180000), 'Stripe refund recorded at the payment’s rate');
 fake.close();
 
 // ---- Features merged from Open Analytics

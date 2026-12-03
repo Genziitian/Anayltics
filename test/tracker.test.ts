@@ -190,6 +190,17 @@ describe('tracker: Dodo Payments and return pages', () => {
     expect(window.gitracker.checkoutUrl('https://example.com/x')).toBe('https://example.com/x');
   });
 
+  it('tags Stripe Payment Links, Lemon Squeezy checkouts and Gumroad products', () => {
+    const { window, jar } = load();
+    const vid = jar.get('gi_vid');
+    expect(new URL(window.gitracker.checkoutUrl('https://buy.stripe.com/test_abc')).searchParams.get('client_reference_id')).toBe(vid);
+    expect(new URL(window.gitracker.checkoutUrl('https://shop.lemonsqueezy.com/checkout/buy/123')).searchParams.get('checkout[custom][gi_visitor_id]')).toBe(vid);
+    expect(new URL(window.gitracker.checkoutUrl('https://acme.gumroad.com/l/ebook')).searchParams.get('gi_visitor_id')).toBe(vid);
+    expect(window.gitracker.checkoutUrl('https://shop.lemonsqueezy.com/about')).toBe('https://shop.lemonsqueezy.com/about');
+    expect(window.gitracker.checkoutUrl('https://notstripe.com/x')).toBe('https://notstripe.com/x');
+    expect(window.gitracker.visitorId()).toBe(vid);
+  });
+
   it('reports the payment id even when the site strips it from the address before the script runs', async () => {
     // The page was opened as /?paid=1&payment_id=…, then the site's own script called history.replaceState('/').
     const { sent } = load({ href: 'https://shop.example.in/', openedAs: 'https://shop.example.in/?paid=1&payment_id=pay_DodoAbc123' });

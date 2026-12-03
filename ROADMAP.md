@@ -111,7 +111,7 @@ and deploys to Render on push. Estimates are working days for the build, with te
   - **Safety:** tools are read-only and limited to the site being viewed. Refusals fall back automatically.
   - Needs `ANTHROPIC_API_KEY` in the Render settings. Ask AI stays hidden without it.
 
-### Phase E: revenue from every provider (about 1 to 2 days each)
+### Phase E: revenue from every provider ✅ shipped (12 providers)
 All providers share one internal payment format, so each new one is a webhook adapter plus a settings tab.
 Suggested order, India first:
 1. **Google Play** (via RevenueCat or the Play Developer API). Gen-Z IITian's Android app sells through Google
@@ -121,6 +121,10 @@ Suggested order, India first:
 4. **Lemon Squeezy, Paddle, Polar, Creem, Gumroad, Whop, Freemius**: merchant-of-record and creator platforms.
 5. **Shopify, WooCommerce**: stores.
 6. **RevenueCat, Superwall, App Store Connect**: app subscriptions.
+
+Shipped: Stripe, Cashfree, PhonePe, PayU, Lemon Squeezy, Paddle, Polar, Creem, Gumroad, Shopify, WooCommerce and
+RevenueCat (which covers Google Play and the App Store). Not yet: Whop, Freemius, Superwall, and direct Google Play /
+App Store Server Notifications (they need service-account API calls to read prices; RevenueCat covers both today).
 
 ### Phase F: mobile apps (about 6 days, Android first)
 - SDKs as a single source file each, like CrispStats: Android (Kotlin), iOS (Swift), React Native, Flutter.
