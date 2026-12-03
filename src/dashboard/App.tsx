@@ -8,6 +8,7 @@ import { PublicEntry } from './pages/Public';
 import { Settings } from './pages/Settings';
 import { Sites } from './pages/Sites';
 import type { Section } from './components/SectionNav';
+import { StatusPage } from './pages/StatusPage';
 
 export function navigate(to: string, { replace = false }: { replace?: boolean } = {}) {
   // A replaced entry keeps its state, so a page opened from a bookmark still knows there is no in-app page behind it.
@@ -31,8 +32,9 @@ const HOME_TITLE = BRAND;
 const HOME_DESCRIPTION = `${BRAND}: visitors, sources and revenue for your websites.`;
 /** The owner's sign-in page. Nothing links to it: the owner types it in. */
 export const ADMIN_LOGIN = '/admin-login';
-const APP_PAGE = /^\/(admin-login|site\/[\w-]+(\/settings|\/live|\/events|\/retention|\/ai)?\/?)$/;
-const SECTION_PAGE = /^\/site\/([\w-]+)\/(events|retention|ai)\/?$/;
+const APP_PAGE = /^\/(admin-login|status\/[\w-]+\/?|site\/[\w-]+(\/settings|\/live|\/events|\/retention|\/ai|\/performance|\/errors|\/uptime)?\/?)$/;
+const SECTION_PAGE = /^\/site\/([\w-]+)\/(events|retention|ai|performance|errors|uptime)\/?$/;
+const STATUS_PAGE = /^\/status\/([\w-]+)\/?$/;
 const LIVE_PAGE = /^\/site\/([\w-]+)\/live\/?$/;
 
 function setTag(selector: string, create: () => HTMLElement, attr: string, value: string) {
@@ -108,7 +110,11 @@ export function App() {
   if (path !== '/' && !APP_PAGE.test(path)) return <NotFound />;
 
   let page;
-  if (!me.loggedIn) {
+  const status = STATUS_PAGE.exec(path);
+  if (status) {
+    // The public status page looks the same signed in or out.
+    page = <StatusPage siteId={status[1]} />;
+  } else if (!me.loggedIn) {
     // Logged out: the public, read-only view of the owner's public sites. The sign-in form exists only at
     // ADMIN_LOGIN; settings and private sites look like any missing page, so nothing hints at it.
     const publicSite = /^\/site\/([\w-]+)\/?$/.exec(path);

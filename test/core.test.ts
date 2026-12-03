@@ -10,6 +10,8 @@ import { pickClientIp } from '../src/server/lib/net';
 import { cleanProps } from '../src/server/lib/props';
 import { csvCell, toCsv } from '../src/server/lib/csv';
 import { pagePath } from '../src/server/collect';
+import { errorFingerprint, runCheck } from '../src/server/health';
+import { rating } from '../src/shared/vitals';
 import { bucketLabels, resolveRange, startOfDay, tzOffset } from '../src/server/lib/time';
 import { isBot, parseUA } from '../src/server/lib/ua';
 import { normalizePhone } from '../src/server/payments';
@@ -224,5 +226,35 @@ describe('event properties, paths and CSV', () => {
     expect(csvCell('a,b')).toBe('"a,b"');
     expect(csvCell(null)).toBe('');
     expect(toCsv(['a', 'b'], [{ a: 1, b: 'x' }])).toBe('a,b\r\n1,x\r\n');
+  });
+});
+
+describe('site health', () => {
+  it('groups errors by message and file, across deploys', () => {
+    const a = errorFingerprint('Cannot read id of undefined', 'TypeError\n    at f (https://site.in/assets/index-Ab12Cd34.js:10:20)');
+    const b = errorFingerprint('Cannot read id of undefined', 'TypeError\n    at g (https://site.in/assets/index-Zz99Yy88.js:99:1)');
+    const c = errorFingerprint('Cannot read id of undefined', 'TypeError\n    at f (https://site.in/assets/vendor-Ab12Cd34.js:10:20)');
+    expect(a.id).toBe(b.id);
+    expect(a.id).not.toBe(c.id);
+    expect(a.source).toBe('/assets/index-Ab12Cd34.js:10');
+    expect(errorFingerprint('Order 12345 failed', null).id).toBe(errorFingerprint('Order 67890 failed', null).id);
+    expect(errorFingerprint('f@https://site.in/a.js:3:4', 'f@https://site.in/a.js:3:4').source).toBe('/a.js:3');
+  });
+  it('rates vitals with Google\'s thresholds', () => {
+    expect(rating('lcp', 2500)).toBe('good');
+    expect(rating('lcp', 3000)).toBe('ni');
+    expect(rating('cls', 0.3)).toBe('poor');
+    expect(rating('inp', null)).toBeNull();
+  });
+  it('checks a URL: status, keyword, timeout', async () => {
+    const res = (status: number, body = '') => (async () => new Response(body, { status })) as unknown as typeof fetch;
+    const m = { url: 'https://site.in/', timeout_ms: 1000, expect_status: null, keyword: null };
+    expect(await runCheck(m, res(200))).toMatchObject({ ok: true, status: 200, error: null });
+    expect(await runCheck(m, res(503))).toMatchObject({ ok: false, error: 'HTTP 503' });
+    expect(await runCheck({ ...m, expect_status: 204 }, res(200))).toMatchObject({ ok: false });
+    expect(await runCheck({ ...m, keyword: 'Pricing' }, res(200, '<h1>Home</h1>'))).toMatchObject({ ok: false, error: '"Pricing" not found on the page' });
+    expect(await runCheck({ ...m, keyword: 'Pricing' }, res(200, '<a>Pricing</a>'))).toMatchObject({ ok: true });
+    const hang = ((_u: string, init: { signal: AbortSignal }) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))) as unknown as typeof fetch;
+    expect(await runCheck({ ...m, timeout_ms: 50 }, hang)).toMatchObject({ ok: false, error: 'Timed out after 0.05s' });
   });
 });

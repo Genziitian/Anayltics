@@ -5,7 +5,10 @@ import { GoalsPanel } from '../components/GoalsPanel';
 import { OverviewCard } from '../components/OverviewCard';
 import { SectionNav, type Section } from '../components/SectionNav';
 import { AiView } from '../views/AiView';
+import { ErrorsView } from '../views/ErrorsView';
 import { EventsView } from '../views/EventsView';
+import { PerformanceView } from '../views/PerformanceView';
+import { UptimeView } from '../views/UptimeView';
 import { RetentionView } from '../views/RetentionView';
 import { Panel, renderLabel } from '../components/Panel';
 import { Toolbar } from '../components/Toolbar';
@@ -159,6 +162,9 @@ export function Dashboard({ siteId, readOnly = false, section = '' }: { siteId: 
         {section === 'events' && <EventsView totalVisitors={overview?.current.visitors ?? 0} />}
         {section === 'retention' && <RetentionView />}
         {section === 'ai' && <AiView overview={overview} />}
+        {section === 'performance' && <PerformanceView />}
+        {section === 'errors' && <ErrorsView totalSessions={overview?.current.sessions ?? 0} />}
+        {section === 'uptime' && <UptimeView />}
 
         {section === '' && (
         <>

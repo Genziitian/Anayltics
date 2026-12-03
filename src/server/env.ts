@@ -42,6 +42,8 @@ export interface Site {
   dodo_product_ids: string | null;
   /** Anyone can view this site's stats read-only, without logging in. */
   public: boolean;
+  /** A public status page of its uptime monitors at /status/<id>. */
+  status_page: boolean;
   created_at: number;
 }
 

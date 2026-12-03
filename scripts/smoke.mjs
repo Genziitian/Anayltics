@@ -352,6 +352,52 @@ assert(csv.headers.get('content-type')?.startsWith('text/csv') && csvText.starts
 assert((await fetch(`${BASE}/api/sites/${site.id}/export?type=events&period=today`)).status === 401, 'export needs sign-in');
 for (const path of ['events', 'retention', 'ai']) assert((await fetch(`${BASE}/site/${site.id}/${path}`)).status === 200, `/site/…/${path} page`);
 
+// ---- Phase B: web vitals, errors, uptime and status page
+const vv = fresh();
+await event(site.id, { t: 'pageview', u: 'https://smoke-test.in/fast', r: '', vid: vv.v, sid: vv.s });
+for (const [lcp, cls] of [[1200, 0.02], [2000, 0.05], [5000, 0.4], [2400, 0.08]]) {
+  await event(site.id, { t: 'vitals', u: 'https://smoke-test.in/fast', p: { lcp, cls, inp: 120, fcp: 800, ttfb: 300 }, vid: vv.v, sid: vv.s });
+}
+const vit = (await call(`/api/sites/${site.id}/vitals?period=today`)).body;
+assert(vit.samples === 4 && vit.p75.lcp === 3050 && vit.bands.lcp.good === 3 && vit.bands.lcp.poor === 1 && vit.pages[0].path === '/fast', `vitals p75 LCP ${vit.p75.lcp} ms, 3 good / 1 poor`);
+const err = (stack) => event(site.id, { t: 'error', u: 'https://smoke-test.in/app', n: "Cannot read properties of undefined (reading 'plan')", p: { stack }, vid: vv.v, sid: vv.s });
+await err('TypeError\n    at f (https://smoke-test.in/assets/index-AAAA1111.js:10:5)');
+await err('TypeError\n    at f (https://smoke-test.in/assets/index-BBBB2222.js:12:9)');
+let errs = (await call(`/api/sites/${site.id}/errors?period=today`)).body;
+assert(errs.total === 2 && errs.groups.length === 1 && errs.groups[0].n === 2, 'errors from two deploys are one group');
+const gid = errs.groups[0].id;
+assert((await call(`/api/sites/${site.id}/errors/${gid}?period=today`)).body.samples[0].stack.includes('BBBB2222'), 'error detail with the latest stack');
+await call(`/api/sites/${site.id}/errors/${gid}/resolve`, { method: 'POST', body: JSON.stringify({ resolved: true }) });
+assert((await call(`/api/sites/${site.id}/errors?period=today`)).body.groups[0].resolved_at > 0, 'error marked resolved');
+await err('TypeError\n    at f (https://smoke-test.in/assets/index-CCCC3333.js:1:1)');
+assert((await call(`/api/sites/${site.id}/errors?period=today`)).body.groups[0].resolved_at === null, 'a resolved error that happens again reopens');
+
+let upStatus = 200;
+const target = http.createServer((req, res) => res.writeHead(upStatus, { 'content-type': 'text/html' }).end(upStatus === 200 ? '<h1>Pricing</h1>' : 'oops'));
+await new Promise((ok) => target.listen(8798, ok));
+const mon = (await call(`/api/sites/${site.id}/monitors`, { method: 'POST', body: JSON.stringify({ name: 'Smoke home', url: 'http://localhost:8798/', keyword: 'Pricing' }) })).body;
+assert(mon.id && mon.interval_s === 60, 'monitor created');
+const checkNow = () => call(`/api/sites/${site.id}/monitors/${mon.id}/check`, { method: 'POST' });
+assert((await checkNow()).body.ok === true, 'first check: up');
+upStatus = 500;
+assert((await checkNow()).body.error === 'HTTP 500', 'failed check reports why');
+let summary = (await call(`/api/sites/${site.id}/monitors`)).body;
+assert(summary.monitors[0].status === 'up', 'one failed check is not an outage yet');
+await checkNow();
+summary = (await call(`/api/sites/${site.id}/monitors`)).body;
+assert(summary.monitors[0].status === 'down' && summary.incidents[0]?.ended_at === null, 'two failed checks: down, incident open');
+upStatus = 200;
+await checkNow();
+summary = (await call(`/api/sites/${site.id}/monitors`)).body;
+assert(summary.monitors[0].status === 'up' && summary.incidents[0].ended_at > 0, 'back up: incident closed');
+assert(summary.monitors[0].days.length === 90 && summary.monitors[0].days[89].total === 4 && summary.monitors[0].days[89].failed === 2, 'today in the 90-day bars: 4 checks, 2 failed');
+assert((await fetch(`${BASE}/api/public/status/${site.id}`)).status === 404, 'status page off by default');
+await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ status_page: true }) });
+const pubStatus = await (await fetch(`${BASE}/api/public/status/${site.id}`)).json();
+assert(pubStatus.monitors[0].name === 'Smoke home' && pubStatus.monitors[0].url === undefined && pubStatus.incidents[0].cause === undefined, 'public status page: names and history, no URLs or causes');
+assert((await fetch(`${BASE}/status/${site.id}`)).status === 200, '/status/… page');
+target.close();
+
 // ---- Features merged from Open Analytics
 const who = (await call('/api/auth/me')).body;
 assert(who.loggedIn && who.user.admin && who.user.email === EMAIL.toLowerCase() && who.hosted === false, 'auth/me describes the owner');

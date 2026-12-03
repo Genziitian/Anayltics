@@ -43,7 +43,7 @@ export function parseFilters(raw: string | undefined): Filters {
 }
 
 /** SQL + params restricting sessions `s` by the dashboard filters (not by time). */
-function filterSql(f: Filters): { sql: string; params: unknown[] } {
+export function filterSql(f: Filters): { sql: string; params: unknown[] } {
   const parts: string[] = [];
   const params: unknown[] = [];
   for (const k of SESSION_FILTERS) {

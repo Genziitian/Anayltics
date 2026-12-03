@@ -3,6 +3,7 @@ import { crawlerFor } from '../shared/bots';
 import { classify } from '../shared/sources';
 import { isOwnerVisit } from './auth';
 import { recordCrawl } from './crawls';
+import { recordError, recordVitals } from './health';
 import { db as defaultDb, type Db, type Statement } from './db';
 import { getSite, type AppEnv, type Site } from './env';
 import { clientIp, geoOf, type Geo } from './lib/net';
@@ -10,7 +11,7 @@ import { cleanProps } from './lib/props';
 import { isBot, parseUA } from './lib/ua';
 import { creditedSessionSql, normalizePhone, recordPayment } from './payments';
 
-const TYPES = new Set(['pageview', 'goal', 'outbound', 'ping', 'identify', 'claim', 'revenue']);
+const TYPES = new Set(['pageview', 'goal', 'outbound', 'ping', 'identify', 'claim', 'revenue', 'vitals', 'error']);
 const MAX_PING_MS = 10 * 60_000;
 
 interface Payload {
@@ -128,6 +129,17 @@ export async function ingest(db: Db, site: Site, body: Payload, url: URL, ua: st
         )
         .bind(ms, scroll, site.id, sid, path),
     ]);
+    return;
+  }
+
+  // Web vitals of one page load, and JavaScript errors (Phase B: site health).
+  if (t === 'vitals') {
+    await recordVitals(db, site, body.p ?? {}, path, sid, parseUA(ua, Number(body.sw) || undefined), geo, now);
+    return;
+  }
+  if (t === 'error') {
+    const message = clip(body.n, 300);
+    if (message) await recordError(db, site, body.p ?? {}, message, path, vid, sid, parseUA(ua, Number(body.sw) || undefined), now);
     return;
   }
 

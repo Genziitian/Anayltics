@@ -5,6 +5,7 @@ import { clearSession, endAllSessions, handleLogin, me, publicOrigin, requireAut
 import { handleEvent } from './collect';
 import { crawlStats, handleCrawlApi } from './crawls';
 import { handleDodoWebhook } from './dodo';
+import { createMonitor, deleteMonitor, errorDetail, errorList, monitorChecks, runCheck, applyCheck, setResolved, updateMonitor, uptimeSummary, vitalsStats, type MonitorRow } from './health';
 import { db } from './db';
 import { config, forgetSite, type AppEnv, type Site } from './env';
 import { randomId } from './lib/crypto';
@@ -221,6 +222,7 @@ app.post('/api/sites', async (c) => {
     dodo_webhook_secret: null,
     dodo_product_ids: null,
     public: false,
+    status_page: false,
     created_at: Date.now(),
   };
   await db.prepare('INSERT INTO sites (id, name, domain, timezone, currency, api_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -257,10 +259,11 @@ app.patch('/api/sites/:id', async (c) => {
   }
   const pub: unknown = b.public;
   if (typeof pub === 'boolean' || pub === 0 || pub === 1) next.public = !!pub;
+  if (typeof b.status_page === 'boolean') next.status_page = b.status_page;
   await db.prepare(
     `UPDATE sites SET name = ?, domain = ?, timezone = ?, currency = ?,
        razorpay_webhook_secret = ?, razorpay_key_id = ?, razorpay_key_secret = ?, dodo_webhook_secret = ?, dodo_product_ids = ?,
-       public = ? WHERE id = ?`,
+       public = ?, status_page = ? WHERE id = ?`,
   )
     .bind(
       next.name,
@@ -273,6 +276,7 @@ app.patch('/api/sites/:id', async (c) => {
       next.dodo_webhook_secret,
       next.dodo_product_ids,
       next.public,
+      next.status_page,
       site.id,
     )
     .run();
@@ -289,9 +293,13 @@ app.post('/api/sites/:id/rotate-key', async (c) => {
 app.delete('/api/sites/:id', async (c) => {
   const id = c.get('site').id;
   await db.batch(
-    ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls'].map((t) =>
-      db.prepare(`DELETE FROM ${t} WHERE site_id = ?`).bind(id),
-    ).concat(db.prepare('DELETE FROM sites WHERE id = ?').bind(id)),
+    [db.prepare('DELETE FROM monitor_checks WHERE monitor_id IN (SELECT id FROM monitors WHERE site_id = ?)').bind(id)]
+      .concat(
+        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors'].map((t) =>
+          db.prepare(`DELETE FROM ${t} WHERE site_id = ?`).bind(id),
+        ),
+      )
+      .concat(db.prepare('DELETE FROM sites WHERE id = ?').bind(id)),
   );
   siteChanged(id);
   return c.json({ ok: true });
@@ -325,6 +333,55 @@ app.get('/api/sites/:id/overview', overviewHandler);
 app.get('/api/sites/:id/crawls', crawlsHandler);
 app.get('/api/sites/:id/breakdown', breakdownHandler);
 app.get('/api/sites/:id/realtime', async (c) => c.json(await realtime(db, c.get('site'))));
+
+// ---------- site health (Phase B)
+
+app.get('/api/sites/:id/vitals', async (c) => c.json(await vitalsStats(makeCtx(c))));
+app.get('/api/sites/:id/errors', async (c) => c.json(await errorList(makeCtx(c))));
+app.get('/api/sites/:id/errors/:gid', async (c) => {
+  const d = await errorDetail(makeCtx(c), c.req.param('gid'));
+  return d ? c.json(d) : c.json({ error: 'not found' }, 404);
+});
+app.post('/api/sites/:id/errors/:gid/resolve', async (c) => {
+  const b = await c.req.json<{ resolved?: boolean }>().catch(() => ({}) as { resolved?: boolean });
+  return (await setResolved(db, c.get('site'), c.req.param('gid'), b.resolved !== false)) ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404);
+});
+app.get('/api/sites/:id/monitors', async (c) => c.json({ ...(await uptimeSummary(db, c.get('site'))), status_page: c.get('site').status_page }));
+app.post('/api/sites/:id/monitors', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const count = await db.prepare('SELECT COUNT(*) AS n FROM monitors WHERE site_id = ?').bind(c.get('site').id).first<{ n: number }>();
+  if ((count?.n ?? 0) >= 50) return c.json({ error: 'A site can have up to 50 monitors' }, 400);
+  try {
+    return c.json(await createMonitor(db, c.get('site'), b));
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+app.patch('/api/sites/:id/monitors/:mid', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  try {
+    const m = await updateMonitor(db, c.get('site'), c.req.param('mid'), b);
+    return m ? c.json(m) : c.json({ error: 'not found' }, 404);
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+app.delete('/api/sites/:id/monitors/:mid', async (c) => {
+  await deleteMonitor(db, c.get('site'), c.req.param('mid'));
+  return c.json({ ok: true });
+});
+app.get('/api/sites/:id/monitors/:mid/checks', async (c) => {
+  const d = await monitorChecks(makeCtx(c), c.req.param('mid'));
+  return d ? c.json(d) : c.json({ error: 'not found' }, 404);
+});
+// Check now (also how "Add monitor" shows the first result straight away).
+app.post('/api/sites/:id/monitors/:mid/check', async (c) => {
+  const m = await db.prepare('SELECT * FROM monitors WHERE site_id = ? AND id = ?').bind(c.get('site').id, c.req.param('mid')).first<MonitorRow>();
+  if (!m) return c.json({ error: 'not found' }, 404);
+  const result = await runCheck(m);
+  await applyCheck(db, m, result);
+  return c.json(result);
+});
 
 // One custom event: completions over time and its properties (?name=signup).
 app.get('/api/sites/:id/event', async (c) => {
@@ -456,6 +513,13 @@ const loadPublicSite = async (c: Context<AppEnv>, next: Next) => {
   c.set('site', site);
   await next();
 };
+
+// The public status page of a site's uptime monitors: names, status and history only (no URLs or settings).
+app.get('/api/public/status/:id', publicCache, async (c) => {
+  const site = await db.prepare('SELECT * FROM sites WHERE id = ? AND status_page').bind(c.req.param('id')).first<Site>();
+  if (!site) return c.json({ error: 'not found' }, 404);
+  return c.json({ site: { name: site.name, domain: site.domain, timezone: site.timezone }, ...(await uptimeSummary(db, site, { publicOnly: true })) });
+});
 
 app.get('/api/public/sites', publicCache, async (c) => {
   const r = await db.prepare('SELECT * FROM sites WHERE public ORDER BY created_at').all<Site>();

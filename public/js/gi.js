@@ -2,7 +2,7 @@
  * Options (attributes on the script tag): data-api, data-domain, data-allow-localhost, data-razorpay="false",
  * data-hash (hash routes), data-manual (no automatic pageviews), data-exclude="/admin/*,/preview/*", data-dnt
  * (respect Do Not Track), data-404 (report pages titled "404"/"not found"), data-downloads="false",
- * data-outbound="false", data-debug.
+ * data-outbound="false", data-vitals="false" (web vitals), data-errors="false" (JavaScript errors), data-debug.
  * Queue calls made before the script loads:
  *   window.gitracker = window.gitracker || function () { (window.gitracker.q = window.gitracker.q || []).push(arguments); };
  */
@@ -23,6 +23,8 @@
   var trackDownloads = script.getAttribute('data-downloads') !== 'false';
   var trackOutbound = script.getAttribute('data-outbound') !== 'false';
   var debug = script.hasAttribute('data-debug');
+  var trackVitals = script.getAttribute('data-vitals') !== 'false';
+  var trackErrors = script.getAttribute('data-errors') !== 'false';
   var dnt = script.hasAttribute('data-dnt') && (nav.doNotTrack === '1' || w.doNotTrack === '1' || nav.globalPrivacyControl === true);
   // data-exclude="/admin/*, /preview/*": pages matching these (* is a wildcard) aren't tracked.
   var exclude = (script.getAttribute('data-exclude') || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean).map(function (g) {
@@ -156,9 +158,9 @@
   }
   d.addEventListener('visibilitychange', function () {
     if (d.visibilityState === 'visible') visibleSince = Date.now();
-    else flushTime(true);
+    else { flushTime(true); sendVitals(); }
   });
-  w.addEventListener('pagehide', function () { flushTime(true); });
+  w.addEventListener('pagehide', function () { flushTime(true); sendVitals(); });
   setInterval(function () {
     if (d.visibilityState === 'visible' && pings < 30) { pings++; flushTime(false); }
   }, 60000);
@@ -180,6 +182,8 @@
   function pageview() {
     var page = loc.pathname + loc.search + hashPath();
     if (page === lastPage) return;
+    // Web vitals describe the page load, so they're sent when the visitor moves on from the first page.
+    if (!firstView) sendVitals();
     if (lastPage !== null) flushTime(false);
     lastPage = page;
     pings = 0;
@@ -189,6 +193,7 @@
     curHash = hashPath();
     curExcluded = excluded();
     installRazorpayHook();
+    if (firstView) { vitUrl = cleanUrl(landingUrl()); vitHash = hashPath(); }
     send('pageview', firstView ? { r: d.referrer, u: cleanUrl(landingUrl()) } : { r: '' });
     firstView = false;
     setTimeout(measureScroll, 500);
@@ -202,6 +207,78 @@
     });
     w.addEventListener('popstate', pageview);
     if (hashMode) w.addEventListener('hashchange', pageview);
+  }
+
+  // ---- web vitals of the page load (LCP, INP, CLS, FCP, TTFB), measured with the browser's own PerformanceObserver.
+  var vit = {}, vitUrl = null, vitHash = '', vitSent = false, interactions = {};
+  var clsValue = 0, clsWindow = 0, clsFirst = 0, clsPrev = 0;
+  function observe(type, cb, opts) {
+    try {
+      var o = new w.PerformanceObserver(function (list) { list.getEntries().forEach(cb); });
+      var init = { type: type, buffered: true };
+      for (var k in opts || {}) init[k] = opts[k];
+      o.observe(init);
+    } catch (e) {}
+  }
+  if (trackVitals && w.PerformanceObserver) {
+    observe('largest-contentful-paint', function (e) { vit.lcp = e.startTime; });
+    observe('paint', function (e) { if (e.name === 'first-contentful-paint') vit.fcp = e.startTime; });
+    // CLS: the largest burst of shifts (shifts less than 1s apart, within 5s), ignoring shifts right after input.
+    observe('layout-shift', function (e) {
+      if (e.hadRecentInput) return;
+      if (clsWindow && e.startTime - clsPrev < 1000 && e.startTime - clsFirst < 5000) clsWindow += e.value;
+      else { clsWindow = e.value; clsFirst = e.startTime; }
+      clsPrev = e.startTime;
+      if (clsWindow > clsValue) clsValue = clsWindow;
+      vit.cls = clsValue;
+    });
+    // INP: the slowest interaction (or the 98th percentile when there are many), from event timing entries.
+    var onInteraction = function (e) {
+      var id = e.interactionId || (e.entryType === 'first-input' ? 'first' : 0);
+      if (id && (!interactions[id] || interactions[id] < e.duration)) interactions[id] = e.duration;
+    };
+    observe('event', onInteraction, { durationThreshold: 40 });
+    observe('first-input', onInteraction);
+    try {
+      var navEntry = performance.getEntriesByType('navigation')[0];
+      if (navEntry && navEntry.responseStart > 0) vit.ttfb = Math.max(0, navEntry.responseStart - (navEntry.activationStart || 0));
+    } catch (e) {}
+  }
+  function sendVitals() {
+    if (!trackVitals || vitSent || !vitUrl) return;
+    var times = [];
+    for (var k in interactions) times.push(interactions[k]);
+    times.sort(function (a, b) { return b - a; });
+    if (times.length) vit.inp = times[Math.min(times.length - 1, Math.floor(times.length / 50))];
+    var p = {}, any = false;
+    ['lcp', 'inp', 'fcp', 'ttfb'].forEach(function (m) { if (typeof vit[m] === 'number') { p[m] = Math.round(vit[m]); any = true; } });
+    if (typeof vit.cls === 'number') { p.cls = Math.round(vit.cls * 1000) / 1000; any = true; }
+    if (!any) return;
+    vitSent = true;
+    send('vitals', { p: p, u: vitUrl, hp: vitHash || undefined }, true);
+  }
+
+  // ---- JavaScript errors: uncaught errors and unhandled promise rejections (not failed image or script loads).
+  var errCount = 0, errSeen = {};
+  function reportError(message, stack) {
+    var msg = String(message || '').slice(0, 300);
+    if (!trackErrors || !msg || errCount >= 10) return;
+    var key = msg + '|' + String(stack || '').slice(0, 200);
+    if (errSeen[key]) return;
+    errSeen[key] = 1;
+    errCount++;
+    send('error', { n: msg, p: { stack: stack ? String(stack).slice(0, 4000) : undefined } }, true);
+  }
+  if (trackErrors) {
+    w.addEventListener('error', function (e) {
+      if (!e || (e.target && e.target !== w)) return;
+      var err = e.error;
+      reportError(e.message || (err && err.message), err && err.stack ? err.stack : e.filename ? 'at ' + e.filename + ':' + e.lineno + ':' + e.colno : '');
+    }, true);
+    w.addEventListener('unhandledrejection', function (e) {
+      var r = e && e.reason;
+      reportError('Unhandled rejection: ' + (r && r.message ? r.message : String(r)).slice(0, 250), r && r.stack);
+    });
   }
 
   // ---- goals and outbound links

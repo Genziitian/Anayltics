@@ -5,8 +5,16 @@ import { describe, expect, it } from 'vitest';
 const SOURCE = readFileSync(new URL('../public/js/gi.js', import.meta.url), 'utf8');
 
 /** Run the tracker in a tiny fake browser and collect what it sends. */
-function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; href?: string; openedAs?: string; before?: (window: any) => void; dnt?: boolean } = {}) {
+function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; href?: string; openedAs?: string; before?: (window: any) => void; dnt?: boolean; perf?: boolean } = {}) {
   const listeners: Record<string, ((e: any) => void)[]> = {};
+  const winListeners: Record<string, ((e: any) => void)[]> = {};
+  const observers: Record<string, (list: { getEntries: () => any[] }) => void> = {};
+  class FakeObserver {
+    constructor(private cb: (list: { getEntries: () => any[] }) => void) {}
+    observe(init: { type: string }) {
+      observers[init.type] = this.cb;
+    }
+  }
   const on = (type: string, fn: (e: any) => void) => (listeners[type] ??= []).push(fn);
   const attrs: Record<string, string> = { 'data-website-id': 'site1234', ...opts.attrs };
   const jar = new Map<string, string>();
@@ -50,7 +58,8 @@ function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; h
   const window: any = {
     document,
     location: { hostname: u.hostname, href, pathname: u.pathname, search: u.search, hash: u.hash, protocol: u.protocol, origin: u.origin },
-    performance: { getEntriesByType: () => [{ name: opts.openedAs ?? href }] },
+    performance: { getEntriesByType: () => [{ name: opts.openedAs ?? href, responseStart: 180, activationStart: 0 }] },
+    ...(opts.perf ? { PerformanceObserver: FakeObserver } : {}),
     navigator: {
       webdriver: false,
       doNotTrack: opts.dnt ? '1' : null,
@@ -63,7 +72,7 @@ function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; h
     screen: { width: 1440 },
     crypto: globalThis.crypto,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    addEventListener() {},
+    addEventListener: (type: string, fn: (e: any) => void) => (winListeners[type] ??= []).push(fn),
     fetch: (_url: string, init: { body: string }) => {
       sent.push(Promise.resolve(JSON.parse(init.body)));
       return Promise.resolve();
@@ -90,9 +99,12 @@ function load(opts: { attrs?: Record<string, string>; razorpayFirst?: boolean; h
   });
   /** A click somewhere on the page (the tracker listens in the capture phase). */
   const press = () => (listeners.pointerdown ?? []).forEach((fn) => fn({ target: null }));
+  /** Browser performance entries arriving (web vitals). */
+  const perf = (type: string, entries: any[]) => observers[type]?.({ getEntries: () => entries });
+  const fireWindow = (type: string, e: any) => (winListeners[type] ?? []).forEach((fn) => fn(e));
   /** A click on an element; `find` answers element.closest(selector). */
   const click = (find: (selector: string) => any) => (listeners.click ?? []).forEach((fn) => fn({ target: { closest: find } }));
-  return { window, FakeRazorpay, jar, press, click, sent: () => Promise.all(sent) };
+  return { window, FakeRazorpay, jar, press, click, perf, fireWindow, sent: () => Promise.all(sent) };
 }
 
 describe('tracker: Razorpay Checkout', () => {
@@ -316,5 +328,41 @@ describe('tracker: modules and options', () => {
     expect(await env.sent()).toHaveLength(0);
     env.window.gitracker('pageview');
     expect((await env.sent())[0]).toMatchObject({ t: 'pageview' });
+  });
+});
+
+describe('tracker: web vitals and errors', () => {
+  it('sends the page load\'s vitals once, when the visitor leaves', async () => {
+    const env = load({ perf: true });
+    env.perf('largest-contentful-paint', [{ startTime: 1800.4 }, { startTime: 2300.6 }]);
+    env.perf('paint', [{ name: 'first-contentful-paint', startTime: 900 }]);
+    env.perf('layout-shift', [{ startTime: 1000, value: 0.05, hadRecentInput: false }, { startTime: 1500, value: 0.04, hadRecentInput: false }, { startTime: 9000, value: 0.5, hadRecentInput: true }]);
+    env.perf('event', [{ interactionId: 1, duration: 120 }, { interactionId: 1, duration: 260 }, { interactionId: 2, duration: 80 }]);
+    env.fireWindow('pagehide', {});
+    env.fireWindow('pagehide', {});
+    const vitals = (await env.sent()).filter((e) => e.t === 'vitals');
+    expect(vitals).toHaveLength(1);
+    expect(vitals[0].p).toEqual({ lcp: 2301, inp: 260, fcp: 900, ttfb: 180, cls: 0.09 });
+    expect(vitals[0].u).toBe('https://shop.example.in/pricing');
+  });
+
+  it('reports uncaught errors and rejections, once each, never failed resource loads', async () => {
+    const env = load();
+    const err = { message: "Cannot read properties of undefined (reading 'id')", error: { message: 'x', stack: 'TypeError: x\n    at f (https://shop.example.in/assets/app-abc123.js:1:200)' } };
+    env.fireWindow('error', { ...err, target: env.window });
+    env.fireWindow('error', { ...err, target: env.window });
+    env.fireWindow('error', { message: '', target: { tagName: 'IMG' } });
+    env.fireWindow('unhandledrejection', { reason: { message: 'fetch failed', stack: 'Error: fetch failed' } });
+    const errors = (await env.sent()).filter((e) => e.t === 'error');
+    expect(errors.map((e) => e.n)).toEqual(["Cannot read properties of undefined (reading 'id')", 'Unhandled rejection: fetch failed']);
+    expect(errors[0].p.stack).toContain('app-abc123.js');
+  });
+
+  it('turns both off with data-vitals="false" and data-errors="false"', async () => {
+    const env = load({ perf: true, attrs: { 'data-vitals': 'false', 'data-errors': 'false' } });
+    env.perf('largest-contentful-paint', [{ startTime: 1000 }]);
+    env.fireWindow('error', { message: 'x', target: env.window });
+    env.fireWindow('pagehide', {});
+    expect((await env.sent()).filter((e) => e.t === 'vitals' || e.t === 'error')).toHaveLength(0);
   });
 });

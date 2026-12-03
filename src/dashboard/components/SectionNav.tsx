@@ -6,6 +6,9 @@ export const SECTIONS = [
   { id: 'events', label: 'Events' },
   { id: 'retention', label: 'Retention' },
   { id: 'ai', label: 'AI traffic' },
+  { id: 'performance', label: 'Performance' },
+  { id: 'errors', label: 'Errors' },
+  { id: 'uptime', label: 'Uptime' },
 ] as const;
 
 export type Section = (typeof SECTIONS)[number]['id'];
