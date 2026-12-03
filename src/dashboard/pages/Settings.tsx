@@ -3,6 +3,7 @@ import { navigate } from '../App';
 import { AlertsPanel } from '../components/AlertsPanel';
 import { ApiPanel } from '../components/ApiPanel';
 import { ProvidersPanel } from '../components/ProvidersPanel';
+import { ImportPanel, PrivacyPanel } from '../components/PrivacyPanel';
 import { CodeBlock, CopyButton, CopyField } from '../components/CodeBlock';
 import { CloseIcon, Favicon } from '../components/Icons';
 import { Modal } from '../components/Modal';
@@ -67,7 +68,7 @@ function Step({ n, title, children }: { n: number; title: ReactNode; children?: 
   );
 }
 
-type Tab = 'general' | 'install' | 'goals' | 'crawlers' | 'payments' | 'links' | 'alerts' | 'api' | 'sharing' | 'export' | 'security' | 'delete';
+type Tab = 'general' | 'install' | 'goals' | 'crawlers' | 'payments' | 'links' | 'alerts' | 'api' | 'sharing' | 'privacy' | 'import' | 'export' | 'security' | 'delete';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'install', label: 'Install' },
@@ -78,6 +79,8 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'alerts', label: 'Alerts & reports' },
   { id: 'api', label: 'API & AI' },
   { id: 'sharing', label: 'Sharing' },
+  { id: 'privacy', label: 'Privacy' },
+  { id: 'import', label: 'Import history' },
   { id: 'export', label: 'Export data' },
   { id: 'security', label: 'Sign-in security' },
   { id: 'delete', label: 'Delete website' },
@@ -209,13 +212,13 @@ export function Settings({ siteId }: { siteId: string }) {
             ) : tab === 'install' ? (
               <>
                 <Section title="Tracking script" desc={<>Put this in the &lt;head&gt; of every page on {site.domain}.</>}>
-                  <Code label="HTML">{`<script defer data-website-id="${site.id}" src="${origin}/js/gi.js"></script>`}</Code>
+                  <Code label="HTML">{`<script defer data-website-id="${site.id}"${site.cookieless ? ' data-cookieless' : ''} src="${origin}/js/gi.js"></script>`}</Code>
                   <details className="group mt-4 rounded-lg border border-stone-200 bg-surface px-4 py-3 text-sm">
                     <summary className="cursor-pointer font-medium text-stone-700">Next.js, and getting past ad blockers</summary>
                     <div className="mt-3 space-y-3">
                       <Code label="app/layout.tsx">{`import Script from 'next/script';
 
-<Script defer data-website-id="${site.id}" src="${origin}/js/gi.js" />`}</Code>
+<Script defer data-website-id="${site.id}"${site.cookieless ? ' data-cookieless' : ''} src="${origin}/js/gi.js" />`}</Code>
                       <p className="text-stone-500">Serve the script from your own domain so ad blockers don't stop it:</p>
                       <Code label="next.config.js">{`async rewrites() {
   return [
@@ -223,7 +226,7 @@ export function Settings({ siteId }: { siteId: string }) {
     { source: '/stats/event', destination: '${origin}/api/event' },
   ];
 }
-// then: <script defer data-website-id="${site.id}" data-api="/stats/event" src="/stats/s.js"></script>`}</Code>
+// then: <script defer data-website-id="${site.id}"${site.cookieless ? ' data-cookieless' : ''} data-api="/stats/event" src="/stats/s.js"></script>`}</Code>
                     </div>
                   </details>
                   <p className="mt-4 text-sm leading-relaxed text-stone-500">
@@ -282,6 +285,10 @@ window.gitracker('identify', { email: user.email, phone: user.phone, name: user.
               <AlertsPanel site={site} toast={(text, error) => setToast({ text, error })} />
             ) : tab === 'api' ? (
               <ApiPanel site={site} toast={(text, error) => setToast({ text, error })} />
+            ) : tab === 'privacy' ? (
+              <PrivacyPanel site={site} save={save} />
+            ) : tab === 'import' ? (
+              <ImportPanel site={site} toast={(text, error) => setToast({ text, error })} />
             ) : tab === 'export' ? (
               <ExportData site={site} />
             ) : tab === 'security' ? (

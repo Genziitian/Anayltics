@@ -10,6 +10,7 @@ import { clientIp, geoOf, type Geo } from './lib/net';
 import { cleanProps } from './lib/props';
 import { isBot, parseUA } from './lib/ua';
 import { creditedSessionSql, normalizePhone, recordPayment } from './payments';
+import { cookielessIds, protectContact } from './privacy';
 
 const TYPES = new Set(['pageview', 'goal', 'outbound', 'ping', 'identify', 'claim', 'revenue', 'vitals', 'error']);
 const MAX_PING_MS = 10 * 60_000;
@@ -108,6 +109,10 @@ export async function handleEvent(c: Context<AppEnv>) {
   // Only accept data for the site's own domain, so nobody can pollute your stats from elsewhere.
   if (!belongsTo(url.hostname, site.domain)) return c.body(null, 403);
 
+  // Cookieless sites: the ids come from a daily salted hash, whatever the browser sent. (App SDKs keep their
+  // random install id, which is not a cookie and is not shared with anything else.)
+  if (site.cookieless && url.protocol !== 'app:') Object.assign(body, await cookielessIds(defaultDb, site, clientIp(c), ua));
+
   await ingest(defaultDb, site, body, url, ua, geoOf(c, clientIp(c)), Date.now());
   return c.body(null, 202);
 }
@@ -170,6 +175,7 @@ export async function ingest(db: Db, site: Site, body: Payload, url: URL, ua: st
 
   if (t === 'identify') {
     const p = body.p ?? {};
+    const contact = await protectContact(db, site, clip(p.email, 200)?.toLowerCase(), normalizePhone(clip(p.phone, 32)));
     await db.batch([
       db.prepare('INSERT INTO visitors (site_id, id, first_seen) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').bind(site.id, vid, now),
       db
@@ -179,9 +185,9 @@ export async function ingest(db: Db, site: Site, body: Payload, url: URL, ua: st
         )
         .bind(
           clip(p.user_id, 128),
-          clip(p.email, 200)?.toLowerCase() ?? null,
+          contact.email,
           clip(p.name, 128),
-          normalizePhone(clip(p.phone, 32)),
+          contact.phone,
           site.id,
           vid,
         ),

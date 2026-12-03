@@ -12,6 +12,7 @@ import app from './index';
 import { loadGeoDb } from './lib/net';
 import { migrate } from './migrate';
 import { startRazorpaySyncLoop } from './razorpay';
+import { applyRetention, rotateSalts } from './privacy';
 
 const STATIC_ROOT = process.env.STATIC_ROOT ?? './dist';
 
@@ -82,6 +83,16 @@ const cleanup = () =>
     ])
     .catch((e) => console.warn('cleanup failed:', (e as Error).message));
 setInterval(cleanup, 6 * 3_600_000).unref();
+
+// Each site's own retention setting, a few times a day.
+const retention = () => applyRetention(db).catch((e) => console.warn('retention cleanup failed:', (e as Error).message));
+setTimeout(retention, 60_000).unref();
+setInterval(retention, 6 * 3_600_000).unref();
+
+// Cookieless salts are deleted shortly after their day ends; check every 5 minutes.
+const salts = () => rotateSalts(db).catch((e) => console.warn('salt rotation failed:', (e as Error).message));
+salts();
+setInterval(salts, 5 * 60_000).unref();
 
 const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`GI Tracker listening on http://localhost:${info.port}`);

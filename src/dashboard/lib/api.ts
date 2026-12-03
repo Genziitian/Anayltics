@@ -44,6 +44,12 @@ export interface Site {
   public?: number;
   /** A public status page of its uptime monitors at /status/<id>. */
   status_page?: boolean;
+  /** Visitor ids from a daily salted hash; nothing stored in the browser. */
+  cookieless?: boolean;
+  /** Buyer emails and phones are stored masked. */
+  mask_pii?: boolean;
+  /** Visits older than this many months are deleted; null keeps everything. */
+  retention_months?: number | null;
   created_at: number;
   visitors24h?: number;
   online?: number;

@@ -342,6 +342,29 @@ describe('tracker: modules and options', () => {
   });
 });
 
+describe('tracker: cookieless mode', () => {
+  it('stores nothing, removes old ids, keeps one id per page load, and adds no payment notes', async () => {
+    const { window, jar, sent } = load({
+      attrs: { 'data-cookieless': '' },
+      razorpayFirst: true,
+      before: (w) => {
+        w.document.cookie = 'gi_vid=old-visitor-id; path=/';
+        w.document.cookie = 'gi_sid=old-session-id; path=/';
+      },
+    });
+    expect(jar.size).toBe(0);
+    window.gitracker('goal', 'signup');
+    const [pv, goal] = await sent();
+    expect(pv.vid).not.toBe('old-visitor-id');
+    expect(goal.vid).toBe(pv.vid);
+    expect(jar.size).toBe(0);
+    new window.Razorpay({ key: 'rzp_x', amount: 100, notes: { plan: 'pro' } });
+    expect(window.Razorpay.seen.at(-1).notes).toEqual({ plan: 'pro' });
+    expect(window.gitracker.razorpayNotes()).toEqual({});
+    expect(window.gitracker.checkoutUrl('https://buy.stripe.com/test_abc')).toBe('https://buy.stripe.com/test_abc');
+  });
+});
+
 describe('tracker: web vitals and errors', () => {
   it('sends the page load\'s vitals once, when the visitor leaves', async () => {
     const env = load({ perf: true });

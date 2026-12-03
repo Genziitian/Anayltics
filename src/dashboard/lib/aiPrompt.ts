@@ -6,7 +6,8 @@ import type { Site } from './api';
  * The API key and webhook secret are deliberately left out: the integration doesn't need them in code.
  */
 export function buildAiPrompt(site: Site, origin: string): string {
-  const script = `<script defer data-website-id="${site.id}" src="${origin}/js/gi.js"></script>`;
+  const flag = site.cookieless ? ' data-cookieless' : '';
+  const script = `<script defer data-website-id="${site.id}"${flag} src="${origin}/js/gi.js"></script>`;
   return `You are setting up GI Tracker analytics + Razorpay revenue attribution in this codebase. GI Tracker is my self-hosted analytics (like Plausible, but it also shows which traffic source made money). Do the work directly in the code. Only ask me questions about things you cannot find out by reading the codebase, and ask them all together, up front, before making changes.
 
 ## My GI Tracker values (already correct — use them as-is)
@@ -19,7 +20,7 @@ export function buildAiPrompt(site: Site, origin: string): string {
 
 ## Task 1 — Install the tracking script on every page
 - Find how this project renders the HTML <head> (e.g. Next.js app/layout.tsx or pages/_document.tsx, Vite/CRA index.html, Astro/Nuxt/SvelteKit/Remix root layout, plain HTML files, WordPress header.php…) and add the script tag so it loads on EVERY page, including the logged-in app, checkout pages and any subdomains that live in this repo.
-- Next.js: use next/script: <Script defer data-website-id="${site.id}" src="${origin}/js/gi.js" strategy="afterInteractive" />
+- Next.js: use next/script: <Script defer data-website-id="${site.id}"${flag} src="${origin}/js/gi.js" strategy="afterInteractive" />
 - Keep the exact attributes. Load it once only. Single-page-app navigation is tracked automatically; do not add manual pageview calls.
 - If the project has a Content-Security-Policy, allow ${origin} in script-src and connect-src.
 

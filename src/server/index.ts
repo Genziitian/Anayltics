@@ -17,6 +17,8 @@ import { db } from './db';
 import { config, forgetSite, type AppEnv, type Site } from './env';
 import { randomId } from './lib/crypto';
 import { handleGoalApi, handlePaymentApi, rematchPayments } from './payments';
+import { maskStoredContacts } from './privacy';
+import { deleteImport, listImports, runImport, ImportError } from './imports';
 import { handleRazorpayWebhook, RazorpayApiError, syncRazorpay } from './razorpay';
 import { clientIp, geoOf, pickClientIp } from './lib/net';
 import { toCsv } from './lib/csv';
@@ -31,7 +33,10 @@ const app = new Hono<AppEnv>();
 const tooLarge = (c: Context) => c.json({ error: 'request too large' }, 413);
 // Events are tiny; reject big bodies before reading them.
 app.use('/api/event', bodyLimit({ maxSize: 8 * 1024, onError: tooLarge }));
-app.use('/api/*', bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge }));
+const apiLimit = bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge });
+const importLimit = bodyLimit({ maxSize: 40 * 1024 * 1024, onError: tooLarge });
+// History imports carry a few months of CSV rows; everything else stays small.
+app.use('/api/*', (c, next) => (/^\/api\/sites\/[^/]+\/imports$/.test(c.req.path) ? importLimit : apiLimit)(c, next));
 
 /**
  * The page policy (from Open Analytics). Scripts run only from this site's own files: no inline scripts, no eval,
@@ -235,6 +240,9 @@ app.post('/api/sites', async (c) => {
     dodo_product_ids: null,
     public: false,
     status_page: false,
+    cookieless: false,
+    mask_pii: false,
+    retention_months: null,
     created_at: Date.now(),
   };
   await db.prepare('INSERT INTO sites (id, name, domain, timezone, currency, api_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -272,10 +280,15 @@ app.patch('/api/sites/:id', async (c) => {
   const pub: unknown = b.public;
   if (typeof pub === 'boolean' || pub === 0 || pub === 1) next.public = !!pub;
   if (typeof b.status_page === 'boolean') next.status_page = b.status_page;
+  if (typeof b.cookieless === 'boolean') next.cookieless = b.cookieless;
+  if (typeof b.mask_pii === 'boolean') next.mask_pii = b.mask_pii;
+  if (b.retention_months === null || (typeof b.retention_months === 'number' && [3, 6, 12, 24, 36, 60].includes(b.retention_months))) {
+    next.retention_months = b.retention_months;
+  }
   await db.prepare(
     `UPDATE sites SET name = ?, domain = ?, timezone = ?, currency = ?,
        razorpay_webhook_secret = ?, razorpay_key_id = ?, razorpay_key_secret = ?, dodo_webhook_secret = ?, dodo_product_ids = ?,
-       public = ?, status_page = ? WHERE id = ?`,
+       public = ?, status_page = ?, cookieless = ?, mask_pii = ?, retention_months = ? WHERE id = ?`,
   )
     .bind(
       next.name,
@@ -289,10 +302,15 @@ app.patch('/api/sites/:id', async (c) => {
       next.dodo_product_ids,
       next.public,
       next.status_page,
+      next.cookieless,
+      next.mask_pii,
+      next.retention_months,
       site.id,
     )
     .run();
   siteChanged(site.id);
+  // Masking applies to what's already stored too.
+  if (next.mask_pii && !site.mask_pii) await maskStoredContacts(db, next);
   return c.json(publicSite(next));
 });
 
@@ -307,7 +325,7 @@ app.delete('/api/sites/:id', async (c) => {
   await db.batch(
     [db.prepare('DELETE FROM monitor_checks WHERE monitor_id IN (SELECT id FROM monitors WHERE site_id = ?)').bind(id)]
       .concat(
-        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors', 'alert_channels', 'alert_rules', 'alert_log', 'report_subscriptions', 'ai_conversations', 'api_keys', 'payment_connections'].map((t) =>
+        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors', 'alert_channels', 'alert_rules', 'alert_log', 'report_subscriptions', 'ai_conversations', 'api_keys', 'payment_connections', 'imports'].map((t) =>
           db.prepare(`DELETE FROM ${t} WHERE site_id = ?`).bind(id),
         ),
       )
@@ -589,6 +607,28 @@ app.get('/api/sites/:id/visitors', async (c) => c.json(await visitors(makeCtx(c)
 app.get('/api/sites/:id/visitors/:vid', async (c) =>
   c.json(await visitorProfile(db, c.get('site'), c.req.param('vid'))),
 );
+
+// History imports (Plausible export, GA4 exploration CSVs). The browser unzips and sends the CSV texts.
+app.get('/api/sites/:id/imports', async (c) => c.json(await listImports(db, c.get('site').id)));
+app.post('/api/sites/:id/imports', async (c) => {
+  const b = await c.req.json<{ files?: { name?: unknown; text?: unknown }[] }>().catch(() => ({}) as { files?: undefined });
+  const files = (Array.isArray(b.files) ? b.files : [])
+    .filter((f) => typeof f?.name === 'string' && typeof f?.text === 'string')
+    .map((f) => ({ name: String(f.name).slice(0, 200), text: String(f.text) }));
+  if (!files.length) return c.json({ error: 'Choose the CSV files (or the .zip) to import.' }, 400);
+  try {
+    const result = await runImport(db, c.get('site'), files);
+    siteChanged(c.get('site').id);
+    return c.json(result);
+  } catch (e) {
+    if (e instanceof ImportError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+});
+app.delete('/api/sites/:id/imports/:iid', async (c) => {
+  const ok = await deleteImport(db, c.get('site').id, c.req.param('iid'));
+  return ok ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404);
+});
 
 app.get('/api/sites/:id/funnels', funnelsHandler);
 

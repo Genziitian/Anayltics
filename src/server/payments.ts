@@ -4,6 +4,7 @@ import type { AppEnv, Site } from './env';
 import { bus } from './bus';
 import { convertMinor } from './lib/fx';
 import { cleanProps } from './lib/props';
+import { isMasked, protectContact } from './privacy';
 
 export function currencyDecimals(currency: string): number {
   try {
@@ -15,6 +16,7 @@ export function currencyDecimals(currency: string): number {
 
 /** Phone numbers are compared on their last 10 digits, so "+91 98765-43210" and "9876543210" match. */
 export function normalizePhone(v: string | null | undefined): string | null {
+  if (isMasked(v)) return v!;
   const digits = (v ?? '').replace(/\D/g, '');
   return digits.length >= 6 ? digits.slice(-10) : null;
 }
@@ -184,6 +186,8 @@ const UPGRADE_MATCH = `(payments.visitor_id IS NULL OR (EXCLUDED.matched_by = 'm
  * the fee, the subscription.
  */
 export async function recordPayment(db: Db, site: Site, p: PaymentInput) {
+  // Sites that mask buyer contacts never store the raw email or phone; matching uses the masked form.
+  if (site.mask_pii) p = { ...p, ...(await protectContact(db, site, p.email?.toLowerCase(), normalizePhone(p.phone))) };
   const { visitorId, sessionId, renewal, matchedBy } = await attribute(db, site, p);
   const phone = normalizePhone(p.phone);
   // Totals are in the site's currency: convert at the payment day's rate and keep what the buyer paid.

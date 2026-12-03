@@ -607,6 +607,75 @@ assert(pubLive.visitors.every((v) => v.name === undefined && v.email === undefin
 assert((await fetch(`${BASE}/api/public/sites/${site.id}/customers?period=today`)).status === 404, 'no customer list in public');
 assert((await (await fetch(`${BASE}/api/public/sites`)).json()).some((x) => x.id === site.id && x.api_key === undefined), 'public site list (no keys)');
 
+// ---- Privacy options (Phase G)
+// Masking: what's stored is masked, and a later payment still matches the identify()'d visitor by email.
+assert((await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ mask_pii: true }) })).body.mask_pii === true, 'mask buyer emails and phones');
+const maskedRows = await customer(site.id);
+assert(maskedRows.length > 3 && maskedRows.every((c) => [c.email, c.pay_email].every((e) => !e || / ·[0-9a-f]{10}$/.test(e))), 'stored emails are masked');
+const mk = fresh();
+await event(site.id, { t: 'pageview', u: 'https://smoke-test.in/?ref=masked-test', r: '', vid: mk.v, sid: mk.s });
+await event(site.id, { t: 'identify', u: 'https://smoke-test.in/', p: { email: 'Masked.Buyer@Example.com', phone: '98765 00001' }, vid: mk.v, sid: mk.s });
+await captured(noNotes('pay_Masked000001', { email: 'masked.buyer@example.com' }));
+const cm = (await customer(site.id)).find((c) => c.id === 'pay_Masked000001');
+assert(cm.visitor_id === mk.v && cm.matched_by === 'email' && /^m\*\*\*@e\*\*\*\.com ·[0-9a-f]{10}$/.test(cm.pay_email) && cm.email === cm.pay_email, 'masked email still matches the buyer');
+await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ mask_pii: false }) });
+
+// Cookieless: two page loads with different browser ids, same IP and browser, are one visitor and one visit.
+assert((await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ cookieless: true }) })).body.cookieless === true, 'cookieless mode on');
+const clUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.58 Safari/537.36';
+const clEvent = (p) => fetch(BASE + '/api/event', { method: 'POST', headers: { 'content-type': 'text/plain', 'user-agent': clUa }, body: JSON.stringify({ w: site.id, vid: crypto.randomUUID(), sid: crypto.randomUUID(), ...p }) });
+const ov0 = (await call(`/api/sites/${site.id}/overview?period=today`)).body.current;
+assert((await clEvent({ t: 'pageview', u: 'https://smoke-test.in/a', r: 'https://news.ycombinator.com/' })).status === 202, 'cookieless pageview accepted');
+await clEvent({ t: 'pageview', u: 'https://smoke-test.in/b' });
+await clEvent({ t: 'ping', u: 'https://smoke-test.in/b', d: 4000 });
+const ov1 = (await call(`/api/sites/${site.id}/overview?period=today`)).body.current;
+assert(ov1.visitors === ov0.visitors + 1 && ov1.sessions === ov0.sessions + 1 && ov1.pageviews === ov0.pageviews + 2, `cookieless: one visitor, one visit, two pageviews (got +${ov1.visitors - ov0.visitors}, +${ov1.sessions - ov0.sessions}, +${ov1.pageviews - ov0.pageviews})`);
+await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ cookieless: false }) });
+assert((await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ retention_months: 7 }) })).body.retention_months == null, 'only listed retention periods are accepted');
+assert((await call(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ retention_months: 24 }) })).body.retention_months === 24, 'retention set to 2 years');
+
+// ---- Import history from Plausible (Phase G)
+const plausible = [
+  { name: 'imported_visitors_20200101_20200102.csv', text: 'date,visitors,pageviews,bounces,visits,visit_duration\n2020-01-01,10,30,4,10,1200\n2020-01-02,5,5,5,5,0\n' },
+  { name: 'imported_sources_20200101_20200102.csv', text: 'date,source,referrer,utm_source,utm_medium,utm_campaign,utm_content,utm_term,visitors,visits\n2020-01-01,Google,google.com,,,,,,5,6\n2020-01-01,Newsletter,,newsletter,email,jan-launch,,,3,3\n2020-01-01,Direct / None,,,,,,,1,1\n2020-01-02,Twitter,t.co,,,,,,5,5\n' },
+  { name: 'imported_pages_20200101_20200102.csv', text: 'date,hostname,page,visits,visitors,pageviews\n2020-01-01,smoke-test.in,/,8,7,18\n2020-01-01,smoke-test.in,/pricing,4,4,12\n2020-01-02,smoke-test.in,/,5,5,5\n' },
+  { name: 'imported_entry_pages_20200101_20200102.csv', text: 'date,entry_page,visitors,entrances\n2020-01-01,/,7,8\n2020-01-01,/pricing,2,2\n2020-01-02,/,5,5\n' },
+  { name: 'imported_locations_20200101_20200102.csv', text: 'date,country,region,city,visitors,visits\n2020-01-01,IN,IN-DL,Delhi,7,7\n2020-01-01,US,,,3,3\n2020-01-02,IN,,,5,5\n' },
+  { name: 'imported_devices_20200101_20200102.csv', text: 'date,device,visitors,visits\n2020-01-01,Mobile,6,6\n2020-01-01,Desktop,4,4\n' },
+  { name: 'imported_custom_events_20200101_20200102.csv', text: 'date,name,link_url,path,visitors,events\n2020-01-01,Signup,,,2,2\n' },
+];
+const imp = await call(`/api/sites/${site.id}/imports`, { method: 'POST', body: JSON.stringify({ files: plausible }) });
+assert(imp.status === 200 && imp.body.source === 'plausible' && imp.body.visits === 15 && imp.body.pageviews === 35, `Plausible import: 15 visits, 35 pageviews (got ${JSON.stringify(imp.body)})`);
+const range = 'period=custom&from=2020-01-01&to=2020-01-02';
+const io = (await call(`/api/sites/${site.id}/overview?${range}`)).body;
+assert(io.current.sessions === 15 && io.current.pageviews === 35 && io.current.visitors === 15 && Math.abs(io.current.bounceRate - 9 / 15) < 0.001, `imported totals: 15 visits, 35 pageviews, 15 visitors, 9 bounces (got ${JSON.stringify(io.current)})`);
+const bySource = Object.fromEntries((await call(`/api/sites/${site.id}/breakdown?dim=source&${range}`)).body.map((r) => [r.label, r.visitors]));
+assert(bySource.Google === 6 && bySource.Newsletter === 3 && bySource.X === 5 && bySource['Direct/None'] === 1, `imported sources (got ${JSON.stringify(bySource)})`);
+const byChannel = Object.fromEntries((await call(`/api/sites/${site.id}/breakdown?dim=channel&${range}`)).body.map((r) => [r.label, r.visitors]));
+assert(byChannel['Organic Search'] === 6 && byChannel.Email === 3, `imported channels (got ${JSON.stringify(byChannel)})`);
+const impPage = Object.fromEntries((await call(`/api/sites/${site.id}/breakdown?dim=page&${range}`)).body.map((r) => [r.label, r.pageviews]));
+assert(impPage['/'] + impPage['/pricing'] === 35 && impPage['/pricing'] >= 10, `imported pages (got ${JSON.stringify(impPage)})`);
+const byCountry = Object.fromEntries((await call(`/api/sites/${site.id}/breakdown?dim=country&${range}`)).body.map((r) => [r.label, r.visitors]));
+assert(byCountry.IN === 12 && byCountry.US === 3, `imported countries (got ${JSON.stringify(byCountry)})`);
+const again = await call(`/api/sites/${site.id}/imports`, { method: 'POST', body: JSON.stringify({ files: plausible }) });
+assert(again.status === 400 && /already/.test(again.body.error), 'importing the same days twice is refused');
+const ga4 = await call(`/api/sites/${site.id}/imports`, {
+  method: 'POST',
+  body: JSON.stringify({ files: [
+    { name: 'totals.csv', text: '# ----\n# Free form 1\n# ----\n\nDate,Sessions,Total users,Views,Engaged sessions,Average session duration\nGrand total,7,6,12,4,30\n20191230,4,4,8,3,40\n20191231,3,3,4,1,10\n' },
+    { name: 'country.csv', text: 'Date,Country,Sessions\n20191230,India,3\n20191230,United States,1\n20191231,India,3\n' },
+  ] }),
+});
+assert(ga4.status === 200 && ga4.body.source === 'ga4' && ga4.body.visits === 7 && ga4.body.pageviews === 12, `GA4 import (got ${JSON.stringify(ga4.body)})`);
+const gaCountry = Object.fromEntries((await call(`/api/sites/${site.id}/breakdown?dim=country&period=custom&from=2019-12-30&to=2019-12-31`)).body.map((r) => [r.label, r.visitors]));
+assert(gaCountry.IN === 6 && gaCountry.US === 1, `GA4 country names become codes (got ${JSON.stringify(gaCountry)})`);
+const allTime = (await call(`/api/sites/${site.id}/overview?period=all`)).body;
+assert(allTime.range.from <= Date.parse('2019-12-30T00:00:00+05:30'), '"All time" reaches back to the imported history');
+const imports = (await call(`/api/sites/${site.id}/imports`)).body;
+assert(imports.length === 2, 'imports listed');
+assert((await call(`/api/sites/${site.id}/imports/${imp.body.id}`, { method: 'DELETE' })).status === 200, 'import deleted');
+assert((await call(`/api/sites/${site.id}/overview?${range}`)).body.current.sessions === 0, 'its visits are gone');
+
 // Pages
 const page = await fetch(BASE + '/admin-login');
 assert(page.status === 200 && /script-src 'self'/.test(page.headers.get('content-security-policy') ?? '') && page.headers.get('x-robots-tag') === 'noindex', 'sign-in page served with a strict policy, kept out of search');

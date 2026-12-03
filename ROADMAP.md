@@ -33,9 +33,9 @@ Alerts and weekly/monthly reports, REST API and CSV export, mobile SDKs, and a c
 | REST API with keys, CSV export | ✅ | write-only server API | Phase D |
 | Ask AI and MCP server | ✅ | ❌ | Phase D |
 | Mobile SDKs (iOS, Android, React Native, Flutter), App Store and Play revenue | ✅ | ✅ | none |
-| Cookieless mode (daily-rotating hashed id, salts deleted) | ✅ default | first-party cookie (needed for multi-day revenue attribution) | optional mode, Phase G |
-| Payment emails hashed and masked | ✅ | stored as-is (shown in Journey) | optional, Phase G |
-| Import history from another tool | Plausible export | ❌ | Phase G |
+| Cookieless mode (daily-rotating hashed id, salts deleted) | ✅ default | ✅ per-site option (the cookie stays the default for multi-day revenue attribution) | none |
+| Payment emails hashed and masked | ✅ | ✅ per-site option | none |
+| Import history from another tool | Plausible export | ✅ Plausible export and GA4 exploration CSVs | none |
 | Teams, seats, roles | ✅ | one admin | Phase H |
 | Plans, trial, usage limits, billing, marketing site, docs | ✅ (a paid SaaS) | ❌ (self-hosted) | Phase H, only if you sell GI Tracker |
 
@@ -137,7 +137,7 @@ Shipped in [sdk/](sdk/README.md): all four SDKs, App Store and Play revenue thro
 Play install referrer. Not yet: merging an app visitor and a web visitor into one profile after `identify` (they
 share the user id, email and phone, which is what payment matching uses).
 
-### Phase G: privacy options and imports (about 5 days)
+### Phase G: privacy options and imports ✅ shipped
 - **Cookieless mode** per site: the id is a hash of a daily salt, the site, IP and browser. Salts are deleted 35
   minutes after their day ends, so past days can't be recomputed. Nothing is stored in the browser. Revenue still
   matches within the day, and across days through notes, `identify`, email or phone. The trade-off is shown in
@@ -148,6 +148,11 @@ share the user id, email and phone, which is what payment matching uses).
 - Imports: a Plausible CSV export, and a Google Analytics 4 export.
 - A privacy page and data processing agreement template for your own sites' policies (needed under India's DPDP
   Act).
+
+Shipped: cookieless mode (`data-cookieless` in the script tag, enforced on the server too), masked emails and phones,
+retention of 3 months to 5 years, Plausible and GA4 imports (Settings → Import history), and templates in
+[docs/privacy-policy.md](docs/privacy-policy.md) and [docs/dpa.md](docs/dpa.md). GA4 is imported from CSV downloads
+of Free-form explorations, not by signing in to Google.
 
 ### Phase H: sell GI Tracker as a product (3 to 4+ weeks, only if you want to)
 - Accounts with sign-up (email + Google), teams with roles (owner, admin, viewer) and invites.

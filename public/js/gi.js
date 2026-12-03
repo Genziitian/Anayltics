@@ -25,6 +25,8 @@
   var debug = script.hasAttribute('data-debug');
   var trackVitals = script.getAttribute('data-vitals') !== 'false';
   var trackErrors = script.getAttribute('data-errors') !== 'false';
+  // data-cookieless: nothing is stored in the browser. The server derives a daily visitor id from a salted hash.
+  var cookieless = script.hasAttribute('data-cookieless');
   var dnt = script.hasAttribute('data-dnt') && (nav.doNotTrack === '1' || w.doNotTrack === '1' || nav.globalPrivacyControl === true);
   // data-exclude="/admin/*, /preview/*": pages matching these (* is a wildcard) aren't tracked.
   var exclude = (script.getAttribute('data-exclude') || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean).map(function (g) {
@@ -71,7 +73,16 @@
     }
     return null;
   }
-  var domain = rootDomain();
+  var domain = cookieless ? null : rootDomain();
+  if (cookieless) {
+    // Remove ids left from before the site went cookieless, on this host and every parent domain.
+    var hp = loc.hostname.split('.');
+    for (var hi = 0; hi < hp.length; hi++) {
+      var dm = hi ? '; domain=' + hp.slice(hi - 1).join('.') : '';
+      d.cookie = VID + '=; path=/; max-age=0' + dm;
+      d.cookie = SID + '=; path=/; max-age=0' + dm;
+    }
+  }
   function writeCookie(name, value, maxAge) {
     d.cookie = name + '=' + encodeURIComponent(value) + '; path=/; max-age=' + maxAge + '; SameSite=Lax' +
       (domain ? '; domain=' + domain : '') + (loc.protocol === 'https:' ? '; Secure' : '');
@@ -83,7 +94,10 @@
       return (c === 'x' ? r : (r & 3) | 8).toString(16);
     });
   }
+  var pageIds = null;
   function ids() {
+    // Cookieless: placeholders for this page load only; the server replaces them.
+    if (cookieless) return pageIds || (pageIds = { vid: uuid(), sid: uuid() });
     var vid = readCookie(VID) || uuid();
     var sid = readCookie(SID) || uuid();
     writeCookie(VID, vid, YEAR);
@@ -288,6 +302,9 @@
     send('goal', { n: String(name).slice(0, 64), p: props || undefined }, true);
   }
   function attribution() {
+    // Cookieless visitors have no lasting id to pass on; payments match through the checkout handler, return pages,
+    // identify, email or phone instead.
+    if (cookieless) return {};
     var id = ids();
     return { gi_visitor_id: id.vid, gi_session_id: id.sid };
   }
@@ -302,8 +319,8 @@
     if (src && typeof src === 'object' && !(src instanceof Array)) for (k in src) { notes[k] = src[k]; count++; }
     var att = attribution();
     // Razorpay allows at most 15 notes; never push out the merchant's own.
-    if (!notes.gi_visitor_id && count < 15) { notes.gi_visitor_id = att.gi_visitor_id; count++; }
-    if (!notes.gi_session_id && count < 15) notes.gi_session_id = att.gi_session_id;
+    if (att.gi_visitor_id && !notes.gi_visitor_id && count < 15) { notes.gi_visitor_id = att.gi_visitor_id; count++; }
+    if (att.gi_session_id && !notes.gi_session_id && count < 15) notes.gi_session_id = att.gi_session_id;
     o.notes = notes;
     // Only wrap a handler the merchant set: adding one where there was none would stop Razorpay from
     // redirecting to callback_url (that redirect is claimed on the return page instead).
@@ -409,6 +426,7 @@
     try {
       var u = new URL(href, loc.href);
       var h = u.hostname, att = attribution(), p = u.searchParams;
+      if (!att.gi_visitor_id) return String(href);
       var is = function (dom) { return h === dom || h.slice(-dom.length - 1) === '.' + dom; };
       if (is('dodopayments.com')) {
         p.set('metadata_gi_visitor_id', att.gi_visitor_id);
@@ -486,7 +504,7 @@
   d.addEventListener('auxclick', onClick, true);
 
   // ---- Shopify: the visitor goes into the cart's attributes, which Shopify copies onto the order (note_attributes).
-  if (w.Shopify && w.Shopify.shop && w.fetch) {
+  if (!cookieless && w.Shopify && w.Shopify.shop && w.fetch) {
     try {
       var att0 = attribution();
       var key = 'gi_cart_' + att0.gi_session_id;

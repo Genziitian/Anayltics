@@ -56,6 +56,12 @@ export interface Site {
   public: boolean;
   /** A public status page of its uptime monitors at /status/<id>. */
   status_page: boolean;
+  /** Visitor ids are a daily hash of IP and browser; nothing is stored in the browser. */
+  cookieless: boolean;
+  /** Buyer emails and phones are stored masked (still matchable). */
+  mask_pii: boolean;
+  /** Raw visits and events older than this are deleted; null keeps everything. */
+  retention_months: number | null;
   created_at: number;
 }
 
