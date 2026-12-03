@@ -24,6 +24,11 @@ export const config = {
   razorpayApiBase: process.env.RAZORPAY_API_BASE ?? 'https://api.razorpay.com/v1',
   /** Email (alerts and reports) through Resend: an API key and a sender on a domain verified in Resend. */
   resendKey: process.env.RESEND_API_KEY ?? '',
+  /** Ask AI: an Anthropic API key, and the model (default Claude Opus 5.5). */
+  anthropicKey: process.env.ANTHROPIC_API_KEY ?? '',
+  aiModel: process.env.AI_MODEL || 'claude-opus-5-5',
+  /** Where Ask AI sends requests (tests point this at a fake). */
+  anthropicBaseUrl: process.env.ANTHROPIC_BASE_URL || undefined,
   emailFrom: process.env.EMAIL_FROM ?? '',
   /** Only changed by the smoke test, which runs a fake email API. */
   emailApiBase: process.env.EMAIL_API_BASE ?? 'https://api.resend.com',

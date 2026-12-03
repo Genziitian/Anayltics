@@ -85,7 +85,7 @@ and deploys to Render on push. Estimates are working days for the build, with te
 - Email needs a sending service. Recommendation: Resend (simple API, free tier) via `RESEND_API_KEY`. Plain SMTP
   works as an alternative.
 
-### Phase D: API, MCP and Ask AI (about 6 days)
+### Phase D: API, MCP and Ask AI ✅ shipped
 - API keys per site with scopes (read stats, read visitors, write payments), shown once and stored hashed.
 - A read REST API, mirroring CrispStats':
   - totals and charts: `/api/v1/stats`, `/timeseries`, `/breakdown/{dimension}`

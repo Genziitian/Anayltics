@@ -34,6 +34,9 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      # Ask AI (Claude). Set it in the Render dashboard.
+      - key: ANTHROPIC_API_KEY
+        sync: false
       - key: PUBLIC_URL
         value: https://analytics.genziitian.in
 

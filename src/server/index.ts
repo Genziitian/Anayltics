@@ -5,6 +5,10 @@ import { clearSession, endAllSessions, handleLogin, me, publicOrigin, requireAut
 import { handleEvent } from './collect';
 import { crawlStats, handleCrawlApi } from './crawls';
 import { handleDodoWebhook } from './dodo';
+import { aiConfigured, AiError, ask, deleteConversation, getConversation, listConversations } from './ai';
+import { createKey, deleteKey, listKeys, requireKey, siteFor, type KeyEnv } from './apikeys';
+import { handleMcp } from './mcp';
+import { toolByName } from './tools';
 import { alertLog, createChannel, deleteChannel, listChannels, listRules, publicChannel, rememberOrigin, RULES, send, updateChannel, updateRule } from './alerts';
 import { createMonitor, deleteMonitor, errorDetail, errorList, monitorChecks, runCheck, applyCheck, setResolved, updateMonitor, uptimeSummary, vitalsStats, type MonitorRow } from './health';
 import { bus } from './bus';
@@ -109,6 +113,8 @@ app.use('/api/sites-overview', requireAuth);
 app.use('/api/auth/logout-all', requireAuth);
 app.use('/api/auth/activity', requireAuth);
 app.use('/api/auth/network', requireAuth);
+app.use('/api/keys', requireAuth);
+app.use('/api/keys/*', requireAuth);
 
 /** Sign out every browser, including this one. */
 app.post('/api/auth/logout-all', async (c) => {
@@ -299,7 +305,7 @@ app.delete('/api/sites/:id', async (c) => {
   await db.batch(
     [db.prepare('DELETE FROM monitor_checks WHERE monitor_id IN (SELECT id FROM monitors WHERE site_id = ?)').bind(id)]
       .concat(
-        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors', 'alert_channels', 'alert_rules', 'alert_log', 'report_subscriptions'].map((t) =>
+        ['events', 'sessions', 'visitors', 'payments', 'payment_claims', 'webhook_events', 'funnels', 'crawls', 'vitals', 'errors', 'error_groups', 'incidents', 'monitors', 'alert_channels', 'alert_rules', 'alert_log', 'report_subscriptions', 'ai_conversations', 'api_keys'].map((t) =>
           db.prepare(`DELETE FROM ${t} WHERE site_id = ?`).bind(id),
         ),
       )
@@ -386,6 +392,39 @@ app.post('/api/sites/:id/monitors/:mid/check', async (c) => {
   const next = await applyCheck(db, m, result);
   if (next.event) bus.emit(next.event, { site: c.get('site'), monitor: { ...m, status: next.status }, cause: result.error, downForMs: next.downForMs });
   return c.json(result);
+});
+
+// ---------- API keys, Ask AI
+
+app.get('/api/keys', async (c) => c.json({ keys: await listKeys(db), ai: aiConfigured() }));
+app.post('/api/keys', async (c) => {
+  const b = await c.req.json<{ name?: string; site_id?: string | null }>().catch(() => ({}) as { name?: string; site_id?: string | null });
+  if (b.site_id && !(await db.prepare('SELECT 1 FROM sites WHERE id = ?').bind(b.site_id).first())) return c.json({ error: 'site not found' }, 404);
+  if ((await listKeys(db)).length >= 50) return c.json({ error: 'Up to 50 API keys' }, 400);
+  return c.json(await createKey(db, b.name ?? '', b.site_id || null));
+});
+app.delete('/api/keys/:kid', async (c) => {
+  await deleteKey(db, c.req.param('kid'));
+  return c.json({ ok: true });
+});
+
+app.get('/api/sites/:id/ask', async (c) => c.json({ configured: aiConfigured(), conversations: await listConversations(db, c.get('site')) }));
+app.get('/api/sites/:id/ask/:cid', async (c) => {
+  const conv = await getConversation(db, c.get('site'), c.req.param('cid'));
+  return conv ? c.json(conv) : c.json({ error: 'not found' }, 404);
+});
+app.delete('/api/sites/:id/ask/:cid', async (c) => {
+  await deleteConversation(db, c.get('site'), c.req.param('cid'));
+  return c.json({ ok: true });
+});
+app.post('/api/sites/:id/ask', async (c) => {
+  const b = await c.req.json<{ question?: string; conversation?: string | null }>().catch(() => ({}) as { question?: string; conversation?: string | null });
+  try {
+    return c.json(await ask(c.get('site'), b.question ?? '', b.conversation));
+  } catch (e) {
+    if (e instanceof AiError) return c.json({ error: e.message }, e.status as 400);
+    throw e;
+  }
 });
 
 // ---------- alerts and email reports
@@ -624,8 +663,45 @@ app.get('/api/public/sites/:id/realtime', async (c) => {
   });
 });
 
-app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
 
 // The dashboard and tracker (static files) are served by main.ts.
+
+// ---------- read API and MCP server (API key, no cookies; any origin may call them)
+
+const TOOL_ROUTES: Record<string, string> = { stats: 'get_stats', breakdown: 'get_breakdown', payments: 'get_payments', realtime: 'get_realtime', event: 'get_event', funnel: 'get_funnel', retention: 'get_retention', health: 'get_health' };
+const v1 = new Hono<KeyEnv>();
+v1.use('*', cors({ origin: '*', allowHeaders: ['authorization', 'content-type', 'x-api-key', 'mcp-protocol-version', 'mcp-session-id'], allowMethods: ['GET', 'POST', 'OPTIONS'], maxAge: 86400 }));
+v1.use('*', async (c, next) => (c.req.method === 'OPTIONS' ? next() : requireKey(db)(c, next)));
+v1.get('/sites', (c) => c.json(c.get('sites').map((s) => ({ id: s.id, domain: s.domain, name: s.name, currency: s.currency, timezone: s.timezone }))));
+v1.get('/sites/:site/:what', async (c) => {
+  const site = siteFor(c.get('sites'), c.req.param('site'));
+  if (!site) return c.json({ error: 'site not found for this key' }, 404);
+  const tool = toolByName.get(TOOL_ROUTES[c.req.param('what')] ?? '');
+  if (!tool) return c.json({ error: `Unknown endpoint. Use one of: ${Object.keys(TOOL_ROUTES).join(', ')}` }, 404);
+  const q = c.req.query();
+  const input: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(q)) {
+    if (k === 'filters' || k === 'steps') {
+      try {
+        input[k] = JSON.parse(v);
+      } catch {
+        return c.json({ error: `${k} must be JSON` }, 400);
+      }
+    } else if (k === 'limit') input[k] = Number(v);
+    else input[k] = v;
+  }
+  if (tool.inputSchema.required.some((r) => input[r] === undefined)) return c.json({ error: `Missing: ${tool.inputSchema.required.join(', ')}` }, 400);
+  return c.json(await tool.run(db, site, input));
+});
+app.route('/api/v1', v1);
+
+const mcp = new Hono<KeyEnv>();
+mcp.use('*', cors({ origin: '*', allowHeaders: ['authorization', 'content-type', 'x-api-key', 'mcp-protocol-version', 'mcp-session-id'], allowMethods: ['GET', 'POST', 'OPTIONS'], exposeHeaders: ['mcp-session-id'], maxAge: 86400 }));
+// Stateless server: no server-sent stream to open.
+mcp.get('/', (c) => c.json({ error: 'Use POST' }, 405));
+mcp.post('/', requireKey(db), handleMcp);
+app.route('/api/mcp', mcp);
+
+app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
 
 export default app;

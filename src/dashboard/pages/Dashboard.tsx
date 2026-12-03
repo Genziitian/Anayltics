@@ -4,6 +4,7 @@ import { CrawlersPanel } from '../components/CrawlersPanel';
 import { GoalsPanel } from '../components/GoalsPanel';
 import { OverviewCard } from '../components/OverviewCard';
 import { SectionNav, type Section } from '../components/SectionNav';
+import { AskView } from '../views/AskView';
 import { AiView } from '../views/AiView';
 import { ErrorsView } from '../views/ErrorsView';
 import { EventsView } from '../views/EventsView';
@@ -159,6 +160,7 @@ export function Dashboard({ siteId, readOnly = false, section = '' }: { siteId: 
 
         {!readOnly && <SectionNav siteId={site.id} active={section} />}
 
+        {section === 'ask' && <AskView />}
         {section === 'events' && <EventsView totalVisitors={overview?.current.visitors ?? 0} />}
         {section === 'retention' && <RetentionView />}
         {section === 'ai' && <AiView overview={overview} />}

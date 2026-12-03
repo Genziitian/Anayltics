@@ -32,6 +32,10 @@ instead of Cloudflare, with Razorpay as the built-in payment integration.
   buyer), refunds, traffic spikes and drops, downtime, new errors, and payment webhooks that fail
   (Settings → Alerts & reports)
 - **Weekly and monthly email reports** with the numbers against the period before, top sources, pages and campaigns
+- **Ask AI:** questions in plain words ("which campaign brought the most revenue last month?"), answered by Claude from
+  the site's own numbers (needs `ANTHROPIC_API_KEY`)
+- **Read API and MCP server:** read-only keys (Settings → API & AI) for `/api/v1/…` and for Claude, Cursor or ChatGPT
+  through MCP at `/api/mcp`
 - **Public read-only dashboards,** per site, if you want to share your numbers (Settings → Sharing)
 
 ## How payments are matched to visitors
@@ -183,6 +187,25 @@ In the dashboard, add the site, then open **Settings** for it:
 
 Settings also has a **"Copy AI prompt"** button. Paste the prompt into Claude Code, Cursor or a similar tool opened in
 your website's codebase, and it does steps 1, 3, user identification and goal tracking for you.
+
+## Read API and MCP
+
+Create a key in Settings → API & AI (one website or all of them; read-only, shown once).
+
+```bash
+curl "https://analytics.genziitian.in/api/v1/sites/genziitian.in/stats?period=30d" -H "Authorization: Bearer gi_…"
+```
+
+Endpoints under `/api/v1/sites/<id or domain>/`: `stats`, `breakdown?dimension=source`, `payments`, `realtime`,
+`event?name=signup`, `funnel?steps=[…]`, `retention`, `health`. Common parameters: `period` (`today`, `7d`, `30d`,
+`90d`, `12m`, `all`, or `custom` with `from` / `to`) and `filters` (JSON, e.g. `{"utm_campaign":"diwali"}`). Money is in
+the site currency's major units. `GET /api/v1/sites` lists the sites a key can read. 300 requests a minute per key.
+
+The same tools are an MCP server at `/api/mcp` (Streamable HTTP):
+
+```bash
+claude mcp add --transport http gi-tracker https://analytics.genziitian.in/api/mcp --header "Authorization: Bearer gi_…"
+```
 
 ## Tracker API
 

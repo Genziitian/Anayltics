@@ -3,6 +3,7 @@ import { navigate } from '../App';
 /** The dashboard's sections. Each has its own address: /site/<id> for the overview, /site/<id>/<section> for the rest. */
 export const SECTIONS = [
   { id: '', label: 'Overview' },
+  { id: 'ask', label: 'Ask AI' },
   { id: 'events', label: 'Events' },
   { id: 'retention', label: 'Retention' },
   { id: 'ai', label: 'AI traffic' },

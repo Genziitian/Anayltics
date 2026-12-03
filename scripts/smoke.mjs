@@ -1,6 +1,7 @@
 // End-to-end smoke test against a running GI Tracker (default http://localhost:8787).
 //   Terminal 1: RAZORPAY_API_BASE=http://localhost:8799 FX_API_BASE=http://localhost:8799/fx \
-//               EMAIL_API_BASE=http://localhost:8799/email RESEND_API_KEY=re_smoke EMAIL_FROM='GI <gi@smoke.test>' npm run dev:api
+//               EMAIL_API_BASE=http://localhost:8799/email RESEND_API_KEY=re_smoke EMAIL_FROM='GI <gi@smoke.test>' \
+//               ANTHROPIC_API_KEY=sk-ant-smoke ANTHROPIC_BASE_URL=http://localhost:8799/anthropic npm run dev:api
 //   Terminal 2: npm run smoke          (signs in with ADMIN_EMAIL / ADMIN_PASSWORD from .env)
 // It starts a fake Razorpay API, a fake exchange-rate API (1 USD = 90 INR), a fake email API (Resend) and a webhook
 // receiver for alerts on :8799.
@@ -242,7 +243,26 @@ assert((await rzp('payment.failed', { payment: { entity: payment('pay_Failed0000
 const imported = payment('pay_Imported0001', { notes: { gi_visitor_id: vid }, created_at: Math.floor(Date.now() / 1000) - 3600 });
 const emails = [];
 const hooks = [];
+const claudeReqs = [];
 const fake = http.createServer(async (req, res) => {
+  if (req.url.startsWith('/anthropic/v1/messages')) {
+    // A stand-in for Claude: first asks for get_stats, then answers with the number it got back.
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    claudeReqs.push({ headers: req.headers, body, raw });
+    const last = body.messages.at(-1);
+    const toolResult = Array.isArray(last.content) && last.content.find((b) => b.type === 'tool_result');
+    const msg = (content, stop_reason) => ({ id: 'msg_' + crypto.randomUUID().slice(0, 8), type: 'message', role: 'assistant', model: body.model, content, stop_reason, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
+    let out;
+    if (toolResult) {
+      const data = JSON.parse(typeof toolResult.content === 'string' ? toolResult.content : toolResult.content[0].text);
+      out = msg([{ type: 'thinking', thinking: '', signature: 'sig_' + claudeReqs.length }, { type: 'text', text: `**${data.current.visitors} visitors** today.\n\n| Metric | Value |\n|---|---|\n| Visitors | ${data.current.visitors} |` }], 'end_turn');
+    } else {
+      out = msg([{ type: 'thinking', thinking: '', signature: 'sig_' + claudeReqs.length }, { type: 'tool_use', id: 'toolu_' + claudeReqs.length, name: 'get_stats', input: { period: 'today' } }], 'tool_use');
+    }
+    return res.writeHead(200, { 'content-type': 'application/json', 'request-id': 'req_fake' }).end(JSON.stringify(out));
+  }
   if (req.url === '/email/emails' || req.url === '/hook') {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -474,6 +494,54 @@ assert(pre.status === 200 && /\[Preview\] smoke-test\.in: \w+ \d{4}$/.test(email
 await call(`/api/sites/${site.id}/reports?email=owner@smoke.test&frequency=weekly`, { method: 'DELETE' });
 assert((await call(`/api/sites/${site.id}/alerts`)).body.reports.length === 0, 'unsubscribed');
 target.close();
+
+// ---- Phase D: read API, MCP server, Ask AI
+assert((await fetch(`${BASE}/api/v1/sites`)).status === 401, 'read API needs a key');
+const keyRes = (await call('/api/keys', { method: 'POST', body: JSON.stringify({ name: 'Smoke', site_id: site.id }) })).body;
+assert(/^gi_[\w-]{30,}$/.test(keyRes.key), 'API key created');
+assert(!JSON.stringify((await call('/api/keys')).body).includes(keyRes.key), 'the key itself is never listed again');
+const v1 = (path, init = {}) => fetch(`${BASE}/api/v1${path}`, { ...init, headers: { authorization: `Bearer ${keyRes.key}`, ...(init.headers ?? {}) } });
+const v1sites = await (await v1('/sites')).json();
+assert(v1sites.length === 1 && v1sites[0].domain === 'smoke-test.in', 'a key for one site sees only that site');
+const v1stats = await (await v1('/sites/smoke-test.in/stats?period=today')).json();
+const dashStats = (await call(`/api/sites/${site.id}/overview?period=today`)).body;
+assert(v1stats.current.visitors === dashStats.current.visitors && v1stats.current.revenue === dashStats.current.revenue / 100, `API stats match the dashboard, money in rupees (${v1stats.current.revenue})`);
+const v1src = await (await v1(`/sites/${site.id}/breakdown?dimension=source&period=today&limit=3`)).json();
+assert(v1src.rows.length > 0 && v1src.rows.length <= 3, 'API breakdown by source');
+assert((await v1('/sites/smoke-test.in/breakdown')).status === 400, 'missing parameters explained');
+assert((await v1('/sites/someone-else.com/stats')).status === 404, 'other sites are out of reach');
+
+const rpc = async (method, params, id = 1) => (await fetch(`${BASE}/api/mcp`, { method: 'POST', headers: { authorization: `Bearer ${keyRes.key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) })).json();
+const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } });
+assert(init.result.protocolVersion === '2025-06-18' && init.result.capabilities.tools, 'MCP initialize');
+const notif = await fetch(`${BASE}/api/mcp`, { method: 'POST', headers: { authorization: `Bearer ${keyRes.key}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) });
+assert(notif.status === 202, 'MCP notifications accepted');
+const tl = await rpc('tools/list', {});
+assert(tl.result.tools.some((t) => t.name === 'get_stats' && t.inputSchema.required.includes('site')) && tl.result.tools.some((t) => t.name === 'list_sites'), `MCP lists ${tl.result.tools.length} tools`);
+const mcpStats = await rpc('tools/call', { name: 'get_stats', arguments: { site: 'smoke-test.in', period: 'today' } });
+assert(JSON.parse(mcpStats.result.content[0].text).current.visitors === dashStats.current.visitors, 'MCP get_stats answers from real data');
+const mcpBad = await rpc('tools/call', { name: 'get_stats', arguments: { site: 'other.com' } });
+assert(mcpBad.result.isError === true, 'MCP refuses sites outside the key');
+
+const askStatus = (await call(`/api/sites/${site.id}/ask`)).body;
+assert(askStatus.configured, 'Ask AI set up (is the server running with ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL=http://localhost:8799/anthropic?)');
+const a1 = await call(`/api/sites/${site.id}/ask`, { method: 'POST', body: JSON.stringify({ question: 'How many visitors today?' }) });
+assert(a1.status === 200 && a1.body.answer.includes(`${dashStats.current.visitors} visitors`), `Ask AI answers with a tool call: "${a1.body.answer?.split('\n')[0]}"`);
+const first = claudeReqs.at(-2).body;
+assert(first.model === 'claude-opus-5-5' && first.thinking.type === 'adaptive' && first.output_config.effort === 'medium' && first.fallbacks === 'default', 'Opus 5.5, adaptive thinking, medium effort, refusal fallback');
+assert(String(claudeReqs.at(-2).headers['anthropic-beta']).includes('server-side-fallback-2026-07-01'), 'fallback beta header sent');
+assert(first.system[0].cache_control && !JSON.stringify(first.system).includes('smoke-test.in'), 'system prompt is fixed and cached; the site goes with the question');
+assert(!JSON.stringify(claudeReqs.at(-1).body).includes('Priya'), 'no visitor names reach the model');
+const before2 = claudeReqs.length;
+const a2 = await call(`/api/sites/${site.id}/ask`, { method: 'POST', body: JSON.stringify({ question: 'And yesterday?', conversation: a1.body.conversation }) });
+assert(a2.status === 200 && a2.body.conversation === a1.body.conversation, 'follow-up question in the same conversation');
+const prevTurn = claudeReqs[before2 - 1].body.messages;
+const followMsgs = claudeReqs[before2].body.messages;
+assert(JSON.stringify(followMsgs.slice(0, prevTurn.length)) === JSON.stringify(prevTurn) && followMsgs[prevTurn.length].role === 'assistant' && followMsgs[prevTurn.length].content[0].signature, 'earlier turns sent back unchanged, thinking blocks included');
+const conv = (await call(`/api/sites/${site.id}/ask/${a1.body.conversation}`)).body;
+assert(conv.messages.length === 4 && conv.messages[0].text === 'How many visitors today?', 'conversation shown as questions and answers');
+await call(`/api/keys/${keyRes.id}`, { method: 'DELETE' });
+assert((await v1('/sites')).status === 401, 'deleted key stops working');
 fake.close();
 
 // ---- Features merged from Open Analytics

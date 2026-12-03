@@ -32,8 +32,8 @@ const HOME_TITLE = BRAND;
 const HOME_DESCRIPTION = `${BRAND}: visitors, sources and revenue for your websites.`;
 /** The owner's sign-in page. Nothing links to it: the owner types it in. */
 export const ADMIN_LOGIN = '/admin-login';
-const APP_PAGE = /^\/(admin-login|status\/[\w-]+\/?|site\/[\w-]+(\/settings|\/live|\/events|\/retention|\/ai|\/performance|\/errors|\/uptime)?\/?)$/;
-const SECTION_PAGE = /^\/site\/([\w-]+)\/(events|retention|ai|performance|errors|uptime)\/?$/;
+const APP_PAGE = /^\/(admin-login|status\/[\w-]+\/?|site\/[\w-]+(\/settings|\/live|\/ask|\/events|\/retention|\/ai|\/performance|\/errors|\/uptime)?\/?)$/;
+const SECTION_PAGE = /^\/site\/([\w-]+)\/(ask|events|retention|ai|performance|errors|uptime)\/?$/;
 const STATUS_PAGE = /^\/status\/([\w-]+)\/?$/;
 const LIVE_PAGE = /^\/site\/([\w-]+)\/live\/?$/;
 
