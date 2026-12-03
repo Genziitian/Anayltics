@@ -57,6 +57,12 @@ describe('user agents', () => {
   it('parses common browsers', () => {
     expect(parseUA('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1')).toEqual({ browser: 'Mobile Safari', os: 'iOS', device: 'Mobile' });
     expect(parseUA('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36 Edg/129.0')).toEqual({ browser: 'Edge', os: 'Windows', device: 'Desktop' });
+    // The app SDKs' own user agents.
+    expect(parseUA('GITracker-Android/1.0.0 (Android 14; Mobile; in.genziitian.app/2.3)')).toEqual({ browser: 'Android app', os: 'Android', device: 'Mobile' });
+    expect(parseUA('GITracker-iOS/1.0.0 (iOS 18.1; Mobile; in.genziitian.app/2.3)')).toEqual({ browser: 'iOS app', os: 'iOS', device: 'Mobile' });
+    expect(parseUA('GITracker-iOS/1.0.0 (iPadOS 18.1; Tablet; in.genziitian.app/2.3)')).toEqual({ browser: 'iOS app', os: 'iPadOS', device: 'Tablet' });
+    expect(parseUA('GITracker-ReactNative/1.0.0 (Android 34; Tablet; app/?)')).toEqual({ browser: 'React Native app', os: 'Android', device: 'Tablet' });
+    expect(parseUA('GITracker-Flutter/1.0.0 (iOS 17.5; Mobile; app/1.0)')).toEqual({ browser: 'Flutter app', os: 'iOS', device: 'Mobile' });
     expect(parseUA('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Mobile Safari/537.36').browser).toBe('Chrome');
   });
   it('flags bots', () => {

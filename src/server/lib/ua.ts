@@ -13,6 +13,11 @@ export function isBot(ua: string): boolean {
 
 // Order matters: in-app browsers and Chromium forks before Chrome, Chrome before Safari.
 const BROWSERS: [RegExp, string][] = [
+  // GI Tracker's own app SDKs: "GITracker-Android/1.0 (Android 14; Mobile; com.example.app/2.3)".
+  [/GITracker-Android\//, 'Android app'],
+  [/GITracker-iOS\//, 'iOS app'],
+  [/GITracker-ReactNative\//, 'React Native app'],
+  [/GITracker-Flutter\//, 'Flutter app'],
   [/Instagram/i, 'Instagram'],
   [/FBAN|FBAV|FB_IAB/i, 'Facebook'],
   [/Twitter/i, 'Twitter'],
@@ -38,6 +43,7 @@ const BROWSERS: [RegExp, string][] = [
 const OSES: [RegExp, string][] = [
   [/iPhone|iPod/, 'iOS'],
   [/iPad/, 'iPadOS'],
+  [/\biOS \d/, 'iOS'],
   [/Android/, 'Android'],
   [/Windows/, 'Windows'],
   [/CrOS/, 'Chrome OS'],

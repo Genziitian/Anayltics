@@ -32,7 +32,7 @@ Alerts and weekly/monthly reports, REST API and CSV export, mobile SDKs, and a c
 | Weekly and monthly email reports | ✅ | ❌ | Phase C |
 | REST API with keys, CSV export | ✅ | write-only server API | Phase D |
 | Ask AI and MCP server | ✅ | ❌ | Phase D |
-| Mobile SDKs (iOS, Android, React Native, Flutter), App Store and Play revenue | ✅ | ❌ | Phase F |
+| Mobile SDKs (iOS, Android, React Native, Flutter), App Store and Play revenue | ✅ | ✅ | none |
 | Cookieless mode (daily-rotating hashed id, salts deleted) | ✅ default | first-party cookie (needed for multi-day revenue attribution) | optional mode, Phase G |
 | Payment emails hashed and masked | ✅ | stored as-is (shown in Journey) | optional, Phase G |
 | Import history from another tool | Plausible export | ❌ | Phase G |
@@ -126,12 +126,16 @@ Shipped: Stripe, Cashfree, PhonePe, PayU, Lemon Squeezy, Paddle, Polar, Creem, G
 RevenueCat (which covers Google Play and the App Store). Not yet: Whop, Freemius, Superwall, and direct Google Play /
 App Store Server Notifications (they need service-account API calls to read prices; RevenueCat covers both today).
 
-### Phase F: mobile apps (about 6 days, Android first)
+### Phase F: mobile apps ✅ shipped
 - SDKs as a single source file each, like CrispStats: Android (Kotlin), iOS (Swift), React Native, Flutter.
 - Each SDK sends screen views, events, identify and revenue, with an offline queue and opt-out.
-- The id is an install id hashed with the site, with no advertising id.
+- The id is a random install id, with no advertising id.
 - App and website share one site: one visitor across web and app after `identify`.
 - Start with Android for the Gen-Z IITian app.
+
+Shipped in [sdk/](sdk/README.md): all four SDKs, App Store and Play revenue through RevenueCat (Phase E), and the
+Play install referrer. Not yet: merging an app visitor and a web visitor into one profile after `identify` (they
+share the user id, email and phone, which is what payment matching uses).
 
 ### Phase G: privacy options and imports (about 5 days)
 - **Cookieless mode** per site: the id is a hash of a daily salt, the site, IP and browser. Salts are deleted 35
